@@ -1,0 +1,23 @@
+# Merge approval expects this caller at .github/workflows/opentofu-preview.yml.
+name: OpenTofu PR preview
+
+on:
+  # Not `edited`: no gate reads the PR's title or body, so editing them must not re-run a credentialed plan.
+  pull_request_target:
+    branches: [main]
+    types: [opened, reopened, synchronize]
+  push:
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  preview:
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+      pull-requests: write
+    uses: rm-industries/opentofu-platform/.github/workflows/opentofu-preview.yml@v0.1.0
+    secrets:
+      OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}

@@ -1,0 +1,167 @@
+name: Plan one OpenTofu stack
+
+on:
+  workflow_call:
+    inputs:
+      stack_id:
+        required: true
+        type: string
+      root:
+        required: true
+        type: string
+      state_identity:
+        required: true
+        type: string
+      credential_profile:
+        required: true
+        type: string
+      plan_environment:
+        required: true
+        type: string
+      apply_environment:
+        required: true
+        type: string
+    secrets:
+      OP_SERVICE_ACCOUNT_TOKEN:
+        required: false
+
+permissions: {}
+
+jobs:
+  # The platform's scripts come from the commit this workflow file was called at. The OIDC token's
+  # job_workflow_ref and job_workflow_sha claims name that file and commit, so a tag can never run another
+  # revision's scripts. This job runs no client code and reads no credentials.
+  platform:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      id-token: write
+    outputs:
+      repository: ${{ steps.called.outputs.repository }}
+      sha: ${{ steps.called.outputs.sha }}
+    steps:
+      - name: Resolve the platform commit this workflow was called at
+        id: called
+        shell: python3 {0}
+        run: |
+          import base64, json, os, re, sys, urllib.request
+
+          if not os.environ.get("ACTIONS_ID_TOKEN_REQUEST_URL"):
+              sys.exit("Grant id-token: write to the job that calls this workflow.")
+          request = urllib.request.Request(
+              os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"] + "&audience=opentofu-platform",
+              headers={"Authorization": "bearer " + os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]},
+          )
+          with urllib.request.urlopen(request, timeout=30) as response:
+              token = json.load(response)["value"]
+          # Only the claims are read. The token is never printed or stored.
+          payload = token.split(".")[1]
+          claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+          called = re.fullmatch(
+              r"([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/\.github/workflows/[A-Za-z0-9_.-]+\.ya?ml@(refs/(?:tags|heads)/[^\s@]+|[0-9a-f]{40})",
+              str(claims.get("job_workflow_ref")),
+          )
+          sha = str(claims.get("job_workflow_sha"))
+          if not called or not re.fullmatch(r"[0-9a-f]{40}", sha):
+              sys.exit("The OIDC token does not name the called platform workflow and its commit.")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              print(f"repository={called[1]}", file=output)
+              print(f"sha={sha}", file=output)
+          print(f"Platform scripts: {called[1]} {called[2]} at {sha}")
+
+  plan:
+    needs: platform
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    name: Plan ${{ inputs.stack_id }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: ${{ inputs.plan_environment }}
+    env:
+      STACK_ID: ${{ inputs.stack_id }}
+      STACK_ROOT: ${{ inputs.root }}
+      STATE_IDENTITY: ${{ inputs.state_identity }}
+      CREDENTIAL_PROFILE: ${{ inputs.credential_profile }}
+    outputs:
+      authorized: ${{ steps.approval.outputs.authorized }}
+      artifact_id: ${{ steps.saved-plan.outputs.artifact-id }}
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The platform's scripts, from the commit this workflow was called at.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ needs.platform.outputs.repository }}
+          ref: ${{ needs.platform.outputs.sha }}
+          path: .opentofu-platform
+          persist-credentials: false
+      - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
+        with:
+          tofu_version_file: .opentofu-version
+          tofu_wrapper: false
+      - name: Confirm the plan is for current main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .opentofu-platform/.github/ci/deployment.py current-main
+      - name: Install 1Password CLI for Environment access
+        if: vars.OPENTOFU_CREDENTIAL_SOURCE == 'onepassword-service-account'
+        uses: 1Password/install-cli-action@1a3160d5e9de1ae0803eaa08a88746f5ae3daa50 # v4.1.0
+        with:
+          version: '2.42.0'
+      - name: Generate an encrypted saved plan and sanitized summary
+        id: plan
+        env:
+          R2_STATE_ENDPOINT: ${{ vars.R2_STATE_ENDPOINT }}
+          R2_STATE_REGION: ${{ vars.R2_STATE_REGION }}
+          TF_VAR_cloudflare_account_id: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          ORGANIZATION_BILLING_EMAIL: ${{ vars.ORGANIZATION_BILLING_EMAIL }}
+          TF_VAR_cloudflare_zone_id: ${{ vars.CLOUDFLARE_ZONE_ID }}
+          CREDENTIAL_SOURCE: ${{ vars.OPENTOFU_CREDENTIAL_SOURCE }}
+          OP_SERVICE_ACCOUNT_TOKEN: ${{ vars.OPENTOFU_CREDENTIAL_SOURCE == 'onepassword-service-account' && secrets.OP_SERVICE_ACCOUNT_TOKEN || '' }}
+          OP_ENVIRONMENT_ID: ${{ vars.OP_ENVIRONMENT_ID }}
+        run: bash .opentofu-platform/.github/ci/with-stack-credentials.sh read bash .opentofu-platform/.github/ci/generate-stack-plan.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: saved-plan
+        with:
+          name: ${{ inputs.stack_id }}-plan-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/stack-plan
+          retention-days: 1
+          if-no-files-found: error
+      - name: Check whether the merged PR authorizes this plan
+        id: approval
+        if: github.event_name == 'push' && (steps.plan.outputs.policy == 'routine' || steps.plan.outputs.policy == 'delete' || steps.plan.outputs.policy == 'repository-risk')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .opentofu-platform/.github/ci/approve-merge.sh "$RUNNER_TEMP/stack-plan/provenance.json"
+      - name: Record the plan and artifact IDs for manual apply
+        if: steps.plan.outputs.policy == 'routine' || steps.plan.outputs.policy == 'delete'
+        env:
+          ARTIFACT_ID: ${{ steps.saved-plan.outputs.artifact-id }}
+        run: |
+          printf '\nStack ID `%s` · Plan run ID `%s` · Artifact ID `%s`\n' "$STACK_ID" "$GITHUB_RUN_ID" "$ARTIFACT_ID" >> "$GITHUB_STEP_SUMMARY"
+
+  apply:
+    needs: plan
+    if: github.event_name == 'push' && needs.plan.outputs.authorized == 'true'
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+      pull-requests: read
+    uses: ./.github/workflows/opentofu-apply-stack.yml
+    secrets:
+      OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
+    with:
+      stack_id: ${{ inputs.stack_id }}
+      root: ${{ inputs.root }}
+      state_identity: ${{ inputs.state_identity }}
+      credential_profile: ${{ inputs.credential_profile }}
+      plan_environment: ${{ inputs.plan_environment }}
+      apply_environment: ${{ inputs.apply_environment }}
+      plan_run_id: ${{ github.run_id }}
+      plan_artifact_id: ${{ needs.plan.outputs.artifact_id }}

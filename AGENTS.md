@@ -6,6 +6,8 @@ This repository is public. Never add a client's names, domains, account, zone, A
 - Profiles: `scripts/stack_profiles.py`, one `StackProfile` per credential profile. Credential environments are in `.github/ci/credential-profiles.json`.
 - Client config: `opentofu-client.json` in the client repository, read by `stack_profiles.client_config()`. The shape is in the README. The test fixture is `tests/fixtures/opentofu-client.json`.
 - Bootstrap: `scripts/bootstrap/`, parameterized by the `BOOTSTRAP_*` variables.
+- Workflows: `.github/workflows/opentofu-*.yml`, reusable. Each starts with a `platform` job that resolves the called commit from the OIDC token, and the other jobs run the CI code from `.opentofu-platform`, a checkout of that commit. The scripts read the client from the working directory, or `OPENTOFU_CLIENT_ROOT`.
+- Sample client: `examples/client`, run end to end by `tests/test_sample_client.py` through `tests/workflow_harness.py` and the fakes in `tests/fakes/`. `tests/workflow_yaml.py` reads the workflows.
 - Tests: `tests/`. `tests/registry_fixture.py` points the CI code at a temporary stack registry and the fixture client config.
 
 Run the tests:

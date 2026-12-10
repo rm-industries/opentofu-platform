@@ -1,0 +1,302 @@
+"""The sample client in examples/client, run through the reusable workflows' published interface.
+
+The client's own caller workflows call the platform at a tag. The harness checks each call against the called
+workflow's declared inputs, secrets and permissions, then runs the platform's jobs with a fake `op`, `gh` and
+`tofu`, so the plan, the preview and the policy run end to end without any credential.
+"""
+
+import base64
+import json
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+import registry_fixture  # noqa: F401  Puts the CI modules on the import path.
+from test_organization_settings import ENABLED, SETTINGS, organization_plan
+from test_website_hosting_plan import ACCOUNT, ACCOUNT_SECRET, ZONE, creation_plan
+from workflow_harness import PLATFORM_REPOSITORY, PLATFORM_SHA, Harness, WorkflowError
+from workflow_yaml import load
+
+
+ROOT = Path(__file__).resolve().parents[1]
+CLIENT = ROOT / "examples/client"
+CALLERS = CLIENT / ".github/workflows"
+REPOSITORY = "example-org/infrastructure"
+MAIN = "1" * 40
+BILLING_EMAIL = "billing@example.com"
+WEBSITE_ROOT = "stacks/website/example.com"
+ORGANIZATION_ROOT = "stacks/github/organization"
+# The bootstrap sets every variable and the token on the tofu-plan and tofu-apply environments, none on the
+# repository.
+VARIABLES = {}
+SHARED = {
+    "OPENTOFU_CREDENTIAL_SOURCE": "onepassword-service-account",
+    "R2_STATE_ENDPOINT": "https://fixture-account.r2.cloudflarestorage.com",
+    "R2_STATE_REGION": "auto",
+    "CLOUDFLARE_ACCOUNT_ID": ACCOUNT,
+    "CLOUDFLARE_ZONE_ID": ZONE,
+}
+ENVIRONMENTS = {
+    "tofu-plan": {"vars": {**SHARED, "OP_ENVIRONMENT_ID": "fixture-plan-environment",
+                           "ORGANIZATION_BILLING_EMAIL": BILLING_EMAIL},
+                  "secrets": {"OP_SERVICE_ACCOUNT_TOKEN": "fixture-plan-token"}},
+    "tofu-apply": {"vars": {**SHARED, "OP_ENVIRONMENT_ID": "fixture-deploy-environment",
+                            "ORGANIZATION_BILLING_EMAIL": BILLING_EMAIL},
+                   "secrets": {"OP_SERVICE_ACCOUNT_TOKEN": "fixture-deploy-token"}},
+}
+
+
+# The plan each sample stack's fake `tofu` returns. SampleClientStackTest keeps them in step with the stacks.
+FIXTURE_PLANS = {
+    WEBSITE_ROOT: creation_plan,
+    ORGANIZATION_ROOT: lambda: organization_plan(["update"], SETTINGS, ENABLED),
+}
+
+
+def github(event_name, sha=MAIN):
+    return {"repository": REPOSITORY, "repository_id": 321, "sha": sha, "ref": "refs/heads/main",
+            "event_name": event_name, "run_id": 7001, "run_attempt": 1, "token": "fixture-github-token"}
+
+
+class SampleClientHarness(unittest.TestCase):
+    def harness(self, event_name, sha=MAIN):
+        harness = Harness(self, CLIENT, github(event_name, sha), VARIABLES, ENVIRONMENTS)
+        harness.plans = {root: plan() for root, plan in FIXTURE_PLANS.items()}
+        return harness
+
+
+class SampleClientPlanTest(SampleClientHarness):
+    def plan(self, stack_id=""):
+        harness = self.harness("workflow_dispatch")
+        harness.gh_responses = {f"repos/{REPOSITORY}/branches/main": {"commit": {"sha": MAIN}}}
+        outputs = harness.call(CALLERS / "opentofu-plan.yml", "plan", inputs={"stack_id": stack_id})
+        return harness, outputs
+
+    def test_every_registered_stack_is_selected_planned_and_classified(self):
+        harness, outputs = self.plan()
+        self.assertEqual(outputs["count"], "2")
+        matrix = json.loads(outputs["matrix"])["include"]
+        self.assertEqual({stack["id"]: stack["root"] for stack in matrix},
+                         {"github-organization": ORGANIZATION_ROOT, "example-website": WEBSITE_ROOT})
+        for stack_id in ("github-organization", "example-website"):
+            with self.subTest(stack_id):
+                artifact = harness.artifacts / f"{stack_id}-plan-1"
+                provenance = json.loads((artifact / "provenance.json").read_text())
+                self.assertEqual(provenance["policy"], "routine")
+                self.assertTrue((artifact / "plan.tfplan").is_file())
+        summary = (harness.root / "summary.md").read_text()
+        self.assertIn("### OpenTofu saved plan for `example-website`", summary)
+        self.assertIn("### OpenTofu saved plan for `github-organization`", summary)
+        self.assertIn("Stack ID `example-website` · Plan run ID `7001`", summary)
+        self.assertNotIn(ACCOUNT_SECRET, summary)
+        self.assertNotIn(BILLING_EMAIL, summary)
+
+    def test_one_stack_can_be_selected(self):
+        harness, outputs = self.plan("example-website")
+        self.assertEqual(outputs["count"], "1")
+        self.assertEqual(sorted(path.name for path in harness.artifacts.iterdir()), ["example-website-plan-1"])
+
+    def test_stacks_plan_in_the_client_with_the_plan_environments_credentials_and_pinned_scripts(self):
+        harness, _ = self.plan()
+        planned = [Path(entry["stack"]) for entry in harness.log("tofu") if entry["command"] == "plan"]
+        # Each stack plans in the job's client checkout, never in the platform checkout.
+        self.assertEqual(sorted(path.relative_to(harness.root).parts[1:] for path in planned),
+                         sorted(tuple(root.split("/")) for root in (ORGANIZATION_ROOT, WEBSITE_ROOT)))
+        self.assertEqual({(entry["environment"], entry["token"]) for entry in harness.log("op")},
+                         {("fixture-plan-environment", "fixture-plan-token")})
+        platform = [checkout for checkout in harness.checkouts if checkout[0] == PLATFORM_REPOSITORY]
+        self.assertEqual({(ref, path) for _, ref, path in platform}, {(PLATFORM_SHA, ".opentofu-platform")})
+        # The automatic apply runs only after a push.
+        self.assertIn(("opentofu-plan-stack.yml", "apply", "skipped", None), harness.jobs)
+
+    def test_only_jobs_in_the_plan_environment_receive_the_token(self):
+        harness, _ = self.plan()
+        environments = {(name, job): environment for name, job, environment, _ in harness.jobs
+                        if environment != "skipped"}
+        self.assertEqual(environments[("opentofu-plan-stack.yml", "plan")], "tofu-plan")
+        for job in (("opentofu-plan.yml", "platform"), ("opentofu-plan.yml", "select"),
+                    ("opentofu-plan-stack.yml", "platform")):
+            self.assertIsNone(environments[job])
+
+
+USER = {"login": "example-dev", "id": 501, "type": "User"}
+GIT = ["git", "-c", "user.name=Example Dev", "-c", "user.email=dev@example.com", "-c", "commit.gpgsign=false"]
+
+
+class SampleClientPreviewTest(SampleClientHarness):
+    """A same-repository PR changes the organization stack. Main's two stacks are previewed in one comment."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        origin = Path(directory.name, "origin")
+        shutil.copytree(CLIENT, origin)
+
+        def git(*args):
+            return subprocess.run([*GIT, "-C", str(origin), *args], check=True, capture_output=True,
+                                  text=True).stdout.strip()
+
+        git("init", "--quiet", "--initial-branch=main")
+        git("add", "--all")
+        git("commit", "--quiet", "--message", "Main")
+        self.base = git("rev-parse", "HEAD")
+        git("switch", "--quiet", "--create", "change")
+        with (origin / ORGANIZATION_ROOT / "organization.tf").open("a") as config:
+            config.write("\n# The PR's change.\n")
+        git("commit", "--quiet", "--all", "--message", "Change")
+        self.head = git("rev-parse", "HEAD")
+        git("switch", "--quiet", "main")
+        git("merge", "--quiet", "--no-ff", "--message", "Test merge", "change")
+        self.merge, self.tree = git("rev-parse", "HEAD"), git("rev-parse", "HEAD^{tree}")
+        self.origin = origin
+
+    def preview(self, head_repository_id=321):
+        harness = self.harness("pull_request_target", sha=self.base)
+        if getattr(self, "website_plan", None):
+            harness.plans[WEBSITE_ROOT] = self.website_plan
+        harness.proposed = (self.origin, self.merge)
+        pull = {
+            "number": 12, "state": "open", "user": USER, "mergeable": True, "merge_commit_sha": self.merge,
+            "head": {"sha": self.head, "repo": {"id": head_repository_id}}, "base": {"ref": "main", "repo": {"id": 321}},
+        }
+        (harness.root / "event.json").write_text(json.dumps({"pull_request": pull, "sender": USER}))
+        registry = (CLIENT / "opentofu-stacks.json").read_bytes()
+        harness.gh_responses = {
+            f"repos/{REPOSITORY}/pulls/12": pull,
+            f"repos/{REPOSITORY}/git/ref/heads/main": {"object": {"sha": self.base}},
+            f"repos/{REPOSITORY}/collaborators/example-dev/permission": {"user": {"id": 501}, "permission": "write"},
+            f"repos/{REPOSITORY}/issues/12/comments": [[]],
+            f"repos/{REPOSITORY}/git/commits/{self.merge}": {
+                "parents": [{"sha": self.base}, {"sha": self.head}], "tree": {"sha": self.tree}},
+            f"repos/{REPOSITORY}/contents/opentofu-stacks.json?ref={self.merge}": {
+                "encoding": "base64", "content": base64.b64encode(registry).decode()},
+        }
+        harness.call(CALLERS / "opentofu-preview.yml", "preview")
+        return harness
+
+    def test_the_pr_preview_renders_each_stack_and_its_policy_into_one_comment(self):
+        harness = self.preview()
+        writes = harness.log("gh")
+        self.assertEqual([write[:3] for write in writes],
+                         [[f"repos/{REPOSITORY}/issues/12/comments", "--method", "POST"]])
+        body = writes[0][4].split("=", 1)[1]
+        self.assertIn("### OpenTofu stack preview", body)
+        self.assertIn(f"Head `{self.head}` · Base `{self.base}`", body)
+        for stack_id in ("github-organization", "example-website"):
+            self.assertIn(f"#### {stack_id} · changes", body)
+        self.assertEqual(body.count("Preview ID `"), 2)
+        self.assertIn("**Create** <code>&quot;cloudflare&#95;ruleset.redirects&quot;</code>", body)
+        self.assertIn("| host <code>example.com</code> | <code>&quot;redirect&quot;</code> | <code>301</code>", body)
+        self.assertIn("**Update** <code>&quot;github&#95;organization&#95;settings.this&quot;</code>", body)
+        evidence = json.loads(re.search(r"<!-- opentofu-evidence (.*) -->", body)[1])
+        self.assertEqual((evidence["merge"], evidence["tree"]), (self.merge, self.tree))
+        self.assertTrue(all(re.fullmatch("[a-f0-9]{64}", stack["fingerprint"])
+                            for stack in evidence["stacks"].values()))
+        for secret in (ACCOUNT_SECRET, BILLING_EMAIL, "fixture-state-passphrase", "fixture-plan-token"):
+            self.assertNotIn(secret, body)
+
+    def test_the_preview_plans_the_test_merge_with_plan_credentials_only(self):
+        harness = self.preview()
+        planned = [Path(entry["stack"]) for entry in harness.log("tofu") if entry["command"] == "plan"]
+        self.assertEqual(sorted(path.relative_to(harness.root).parts[1:] for path in planned),
+                         sorted(("proposed", *root.split("/")) for root in (ORGANIZATION_ROOT, WEBSITE_ROOT)))
+        self.assertEqual({(entry["environment"], entry["token"]) for entry in harness.log("op")},
+                         {("fixture-plan-environment", "fixture-plan-token")})
+        self.assertEqual({environment for name, job, environment, _ in harness.jobs
+                          if (name, job) == ("opentofu-preview-pr.yml", "plan")}, {"tofu-plan"})
+
+    def test_a_change_outside_the_stacks_ownership_is_previewed_as_blocked_with_the_reason(self):
+        from plan_policy import HOSTING_APPLY_BLOCK
+        from test_website_hosting_plan import resource
+
+        plan = creation_plan()
+        plan["resource_changes"].append(resource("github_repository.website", ["create"], None, {"name": "x"}))
+        self.website_plan = plan
+        body = self.preview().log("gh")[0][4]
+        website = body[body.index("#### example-website"):]
+        self.assertIn(HOSTING_APPLY_BLOCK, website)
+        self.assertNotIn(HOSTING_APPLY_BLOCK, body[:body.index("#### example-website")])
+
+    def test_a_fork_pr_is_not_previewed(self):
+        harness = self.preview(head_repository_id=999)
+        self.assertIn(("opentofu-preview.yml", "preview", "skipped", None), harness.jobs)
+        self.assertEqual((harness.log("gh"), harness.log("op"), harness.log("tofu")), ([], [], []))
+
+
+class SampleClientStackTest(unittest.TestCase):
+    """Checks of the client's own stack files, carried over from the client repository this platform came from."""
+
+    def test_each_fixture_plan_changes_exactly_the_resources_its_stack_declares(self):
+        # The fake tofu returns a fixture plan, so a stack edit must not leave its fixture describing another stack.
+        registered = {entry["root"] for entry in json.loads((CLIENT / "opentofu-stacks.json").read_text()).values()}
+        self.assertEqual(set(FIXTURE_PLANS), registered)
+        for root, plan in FIXTURE_PLANS.items():
+            with self.subTest(root):
+                declared = {
+                    (f"{kind}.{name}", kind)
+                    for config in sorted((CLIENT / root).glob("*.tf"))
+                    for kind, name in re.findall(r'^resource "([a-z0-9_]+)" "([A-Za-z0-9_-]+)" \{',
+                                                 config.read_text(), re.M)
+                }
+                self.assertTrue(declared)
+                planned = {(change["address"], change["type"]) for change in plan()["resource_changes"]
+                           if change.get("mode", "managed") == "managed"}
+                self.assertEqual(planned, declared)
+
+    def test_the_billing_email_variable_is_sensitive(self):
+        versions = (CLIENT / ORGANIZATION_ROOT / "versions.tf").read_text()
+        block = re.search(r'variable "billing_email" \{(.*?)\n\}', versions, re.S)
+        self.assertIsNotNone(block)
+        self.assertRegex(block.group(1), r"\n\s*sensitive\s*=\s*true\n")
+
+    def test_redirect_rules_are_a_constant_so_computed_rule_fields_can_be_told_apart(self):
+        # A reference anywhere in the rules makes the plan drop their constant value. The policy then cannot
+        # tell provider-computed rule fields such as logging from configured ones, and blocks the apply.
+        config = (CLIENT / WEBSITE_ROOT / "redirect.tf").read_text()
+        rules = config[config.index("rules = ["):]
+        self.assertNotIn("${", rules)
+        self.assertNotRegex(rules, r"\b(var|local|data)\.")
+
+
+class SampleClientCallerTest(unittest.TestCase):
+    def test_the_preview_reruns_only_when_the_code_or_main_changes(self):
+        # Delete and repository-risk opt-ins live in reviews and comments, so no gate reads the PR's title or body.
+        # Editing either must not re-run a credentialed plan. A PR retargeted to main is previewed on its next push
+        # or the next push to main, and merge approval holds until then.
+        caller = load((CALLERS / "opentofu-preview.yml").read_text())
+        self.assertEqual(caller["on"], {
+            "pull_request_target": {"branches": ["main"], "types": ["opened", "reopened", "synchronize"]},
+            "push": {"branches": ["main"]},
+        })
+        self.assertNotIn("edited", (ROOT / "README.md").read_text())
+
+    def test_the_readme_shows_the_sample_clients_plan_caller(self):
+        caller = (CALLERS / "opentofu-plan.yml").read_text()
+        caller = caller[caller.index("name:"):]
+        self.assertIn(f"```yaml\n{caller}```", (ROOT / "README.md").read_text())
+
+    def test_dependabot_bumps_the_pinned_platform_tag_and_the_readme_shows_how(self):
+        text = (CLIENT / ".github/dependabot.yml").read_text()
+        config = load(text)
+        self.assertEqual(config["version"], 2)
+        self.assertEqual([(update["package-ecosystem"], update["directory"]) for update in config["updates"]],
+                         [("github-actions", "/")])
+        self.assertIn(f"```yaml\n{text}```", (ROOT / "README.md").read_text())
+
+    def test_a_caller_must_pin_the_platform_tag_and_grant_what_the_workflow_needs(self):
+        harness = Harness(self, CLIENT, github("workflow_dispatch"), VARIABLES, ENVIRONMENTS, tag="v9.9.9")
+        with self.assertRaisesRegex(WorkflowError, "at v9.9.9"):
+            harness.call(CALLERS / "opentofu-plan.yml", "plan")
+        with tempfile.TemporaryDirectory() as directory:
+            caller = Path(directory, "caller.yml")
+            caller.write_text((CALLERS / "opentofu-plan.yml").read_text().replace("      id-token: write\n", ""))
+            harness.tag = "v0.1.0"
+            with self.assertRaisesRegex(WorkflowError, "must grant id-token: write"):
+                harness.call(caller, "plan")
+
+
+if __name__ == "__main__":
+    unittest.main()

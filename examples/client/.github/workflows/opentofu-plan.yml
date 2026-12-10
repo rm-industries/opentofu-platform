@@ -1,0 +1,26 @@
+# The reviewed-apply check expects this caller at .github/workflows/opentofu-plan.yml.
+name: OpenTofu plan
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      stack_id:
+        description: Registered stack ID (empty plans all stacks)
+        type: string
+
+permissions: {}
+
+jobs:
+  plan:
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+      pull-requests: read
+    uses: rm-industries/opentofu-platform/.github/workflows/opentofu-plan.yml@v0.1.0
+    secrets:
+      OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
+    with:
+      stack_id: ${{ inputs.stack_id }}

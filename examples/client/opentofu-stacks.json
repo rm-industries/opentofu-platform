@@ -1,0 +1,12 @@
+{
+  "github-organization": {
+    "root": "stacks/github/organization",
+    "state_identity": "github-organization",
+    "credential_profile": "github-repositories"
+  },
+  "example-website": {
+    "root": "stacks/website/example.com",
+    "state_identity": "website-hosting-example-com",
+    "credential_profile": "website-hosting"
+  }
+}

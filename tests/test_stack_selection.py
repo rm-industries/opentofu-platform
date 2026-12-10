@@ -28,6 +28,8 @@ class StackSelectionTest(unittest.TestCase):
             (repository / ".github/ci").mkdir(parents=True)
             for name in ("stacks.py", "credential-profiles.json"):
                 shutil.copy(ROOT / ".github/ci" / name, repository / ".github/ci" / name)
+            # stacks.py reads the client root through stack_profiles.
+            shutil.copytree(ROOT / "scripts", repository / "scripts", ignore=shutil.ignore_patterns("__pycache__"))
             (repository / "opentofu-stacks.json").write_text(json.dumps(registry))
             for entry in registry.values():
                 (repository / entry["root"]).mkdir(parents=True, exist_ok=True)

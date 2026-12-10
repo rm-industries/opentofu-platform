@@ -1,0 +1,30 @@
+name: OpenTofu adoption
+
+on:
+  workflow_dispatch:
+    inputs:
+      stack_id:
+        description: Registered stack ID with a reviewed imports.txt manifest
+        type: string
+        required: true
+      operation:
+        description: Verify the plan or import and verify
+        type: choice
+        default: plan
+        options:
+          - plan
+          - import
+
+permissions: {}
+
+jobs:
+  adopt:
+    permissions:
+      contents: read
+      id-token: write
+    uses: rm-industries/opentofu-platform/.github/workflows/opentofu-adoption.yml@v0.1.0
+    secrets:
+      OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
+    with:
+      stack_id: ${{ inputs.stack_id }}
+      operation: ${{ inputs.operation }}
