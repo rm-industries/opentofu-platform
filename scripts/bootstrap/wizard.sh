@@ -153,7 +153,7 @@ finish() {
 # ──────────────────────────────────────────────────────────────────────────
 
 #
-# Example Org bootstrap. Usage:
+# OpenTofu client bootstrap. Usage:
 #   scripts/bootstrap/wizard.sh            run every stage not yet done
 #   scripts/bootstrap/wizard.sh --from N   rerun stage N and every stage after it
 #   scripts/bootstrap/wizard.sh --status   show which stages are done
@@ -169,17 +169,21 @@ HELPER="$SCRIPT_DIR/helper.py"
 STATE_FILE="${WIZARD_STATE_FILE:-$REPO_ROOT/.bootstrap-wizard-state}"
 ENV_FILE="$STATE_FILE" # lets ask() offer saved identifiers as defaults
 
-ORG=example-org
+# The client, from BOOTSTRAP_* parameters with neutral defaults. The organization and the short code in the
+# App and vault item names are exported for helper.py.
+export BOOTSTRAP_ORGANIZATION="${BOOTSTRAP_ORGANIZATION:-example-org}"
+export BOOTSTRAP_CODE="${BOOTSTRAP_CODE:-EX}"
+ORG=$BOOTSTRAP_ORGANIZATION
 REPO="$ORG/infrastructure"
-VAULT_NAME="Example Org"
-# The existing Example vault in the shared 1Password account. The wizard never creates a vault.
-DEFAULT_VAULT_ID=examplevaultid00000000000000
-BUCKET=example-org-opentofu-state
-# The Example Cloudflare account; offered as the default for the saved CLOUDFLARE_ACCOUNT_ID.
-DEFAULT_CLOUDFLARE_ACCOUNT_ID=0123456789abcdef0123456789abcdef
-# The example.com zone; used when stage 2 was skipped.
-DEFAULT_CLOUDFLARE_ZONE_ID=fedcba9876543210fedcba9876543210
-ZONE=example.com
+VAULT_NAME="${BOOTSTRAP_VAULT_NAME:-$ORG}"
+# The client's existing vault in the shared 1Password account. The wizard never creates a vault.
+DEFAULT_VAULT_ID="${BOOTSTRAP_VAULT_ID:-}"
+BUCKET="${BOOTSTRAP_STATE_BUCKET:-$ORG-opentofu-state}"
+# The client's Cloudflare account; offered as the default for the saved CLOUDFLARE_ACCOUNT_ID.
+DEFAULT_CLOUDFLARE_ACCOUNT_ID="${BOOTSTRAP_CLOUDFLARE_ACCOUNT_ID:-}"
+# The client's zone ID; used when stage 2 was skipped.
+DEFAULT_CLOUDFLARE_ZONE_ID="${BOOTSTRAP_CLOUDFLARE_ZONE_ID:-}"
+ZONE="${BOOTSTRAP_ZONE:-example.com}"
 
 helper() { python3 "$HELPER" "$@"; }
 st_get() { helper state --file "$STATE_FILE" get "$1" 2>/dev/null || true; }
@@ -249,6 +253,7 @@ ensure_vault() {
   local vault_id
   vault_id=$(st_get VAULT_ID)
   [[ -n "$vault_id" ]] || vault_id=$DEFAULT_VAULT_ID
+  [[ -n "$vault_id" ]] || fail "Set BOOTSTRAP_VAULT_ID to the ID of the 1Password vault '$VAULT_NAME'."
   op vault get "$vault_id" >/dev/null 2>&1 \
     || fail "Can't open the 1Password vault '$VAULT_NAME' ($vault_id). Check you're signed in to the account that holds it."
   st_set VAULT_ID "$vault_id"
@@ -258,9 +263,10 @@ ensure_vault() {
 stage_1() {
   ensure_vault
   say "Find the Cloudflare account ID: it's the 32-character hex string in the"
-  say "dashboard URL after you pick the Example account, also shown under Account home → ⋯ → Copy account ID."
+  say "dashboard URL after you pick the $ORG account, also shown under Account home → ⋯ → Copy account ID."
   open_url "https://dash.cloudflare.com/"
-  [[ -n "$(st_get CLOUDFLARE_ACCOUNT_ID)" ]] || st_set CLOUDFLARE_ACCOUNT_ID "$DEFAULT_CLOUDFLARE_ACCOUNT_ID"
+  [[ -n "$(st_get CLOUDFLARE_ACCOUNT_ID)" || -z "$DEFAULT_CLOUDFLARE_ACCOUNT_ID" ]] \
+    || st_set CLOUDFLARE_ACCOUNT_ID "$DEFAULT_CLOUDFLARE_ACCOUNT_ID"
   ask_id CLOUDFLARE_ACCOUNT_ID "Cloudflare account ID:"
   local account="$CLOUDFLARE_ACCOUNT_ID"
 
@@ -274,7 +280,7 @@ stage_1() {
 
   printf '\n'; say "Create the state token:"
   step "R2 Object Storage → Manage API tokens (the {} API button) → Create Account API token."
-  step "Token name: EX OpenTofu state. Permissions: Object Read & Write."
+  step "Token name: $BOOTSTRAP_CODE OpenTofu state. Permissions: Object Read & Write."
   step "Specify bucket(s): Apply to specific buckets only → $BUCKET. TTL: Forever."
   step "Create API Token. The next page shows the Access Key ID and Secret Access Key once."
   store_secret_item r2-state "Paste the Access Key ID (hidden):" "Paste the Secret Access Key (hidden):"
@@ -295,8 +301,8 @@ stage_2() {
   say "Create the read token (planning only):"
   open_url "https://dash.cloudflare.com/$account/api-tokens"
   step "Manage Account → Account API Tokens → Create Token."
-  step "Use the 'Read all resources' template. Name it EX OpenTofu read."
-  step "Account resources: Include → the Example account. Zone resources: Include → All zones from that account."
+  step "Use the 'Read all resources' template. Name it $BOOTSTRAP_CODE OpenTofu read."
+  step "Account resources: Include → the $ORG account. Zone resources: Include → All zones from that account."
   step "Continue to summary → Create Token, then copy it."
   store_secret_item cloudflare-read "Paste the read token (hidden):"
   op read --no-newline "$(ref cloudflare-read credential)" | helper cloudflare-verify --account-id "$account"
@@ -307,10 +313,10 @@ stage_2() {
     | helper cloudflare-bucket-check --account-id "$account" --bucket "$BUCKET"
 
   printf '\n'; say "Create the write token (applies only):"
-  step "Create Token → Create Custom Token. Name it EX OpenTofu write."
+  step "Create Token → Create Custom Token. Name it $BOOTSTRAP_CODE OpenTofu write."
   step "Add one permission row for every row in the read token, choosing Edit instead of Read"
   step "wherever Cloudflare offers Edit (keep Read where it doesn't), for both Account and Zone."
-  step "Same resources as the read token: the Example account and all its zones."
+  step "Same resources as the read token: the $ORG account and all its zones."
   step "Continue to summary → Create Token, then copy it."
   store_secret_item cloudflare-write "Paste the write token (hidden):"
   op read --no-newline "$(ref cloudflare-write credential)" | helper cloudflare-verify --account-id "$account"
@@ -367,7 +373,7 @@ install_app() {
       warn "The App is installed on selected repositories only; switch it to All repositories."
       open_url "https://github.com/organizations/$ORG/settings/installations/$installation"
     else
-      say "Install the App on every Example repository:"
+      say "Install the App on every $ORG repository:"
       open_url "https://github.com/apps/$slug/installations/new"
       step "Choose $ORG → All repositories → Install."
     fi
@@ -514,6 +520,10 @@ configure_github_environment() {
 # ensure_derived_ids fills the non-secret IDs stage 6 needs when earlier stages were skipped.
 ensure_derived_ids() {
   local account
+  [[ -n "$(st_get CLOUDFLARE_ACCOUNT_ID)" || -n "$DEFAULT_CLOUDFLARE_ACCOUNT_ID" ]] \
+    || fail "Run stage 1 or set BOOTSTRAP_CLOUDFLARE_ACCOUNT_ID."
+  [[ -n "$(st_get CLOUDFLARE_ZONE_ID)" || -n "$DEFAULT_CLOUDFLARE_ZONE_ID" ]] \
+    || fail "Run stage 2 or set BOOTSTRAP_CLOUDFLARE_ZONE_ID."
   [[ -n "$(st_get CLOUDFLARE_ACCOUNT_ID)" ]] || st_set CLOUDFLARE_ACCOUNT_ID "$DEFAULT_CLOUDFLARE_ACCOUNT_ID"
   account=$(st_get CLOUDFLARE_ACCOUNT_ID)
   [[ -n "$(st_get R2_STATE_ENDPOINT)" ]] || st_set R2_STATE_ENDPOINT "https://$account.r2.cloudflarestorage.com"
@@ -531,7 +541,7 @@ stage_6() {
 }
 
 usage() {
-  sed -n '/^# Example Org bootstrap/,/^# *scripts.*--status/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '/^# OpenTofu client bootstrap/,/^# *scripts.*--status/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 run_wizard() {
@@ -552,7 +562,7 @@ if [[ -z "$plan" ]]; then
 fi
 
 preflight
-banner "Example infrastructure bootstrap"
+banner "$ORG infrastructure bootstrap"
 for number in $plan; do
   _STAGE_INDEX=$((number - 1))
   stage "${stage_names[$number]}"
