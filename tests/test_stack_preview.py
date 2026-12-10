@@ -49,6 +49,13 @@ elif '/contents/opentofu-stacks.json?ref=' in endpoint:
     if registry == 'missing':
         sys.exit(1)
     print(json.dumps({'encoding': 'base64', 'content': base64.b64encode(registry.encode()).decode()}))
+elif '/contents/' in endpoint:
+    path, ref = endpoint.split('/contents/', 1)[1].split('?ref=')
+    contents = json.loads(os.environ.get('TEST_CONTENTS', '{}'))
+    if f'{path}@{ref}' not in contents:
+        sys.exit(1)
+    text = contents[f'{path}@{ref}']
+    print(json.dumps({'encoding': 'base64', 'content': base64.b64encode(text.encode()).decode()}))
 elif endpoint.endswith('/permission'):
     print(os.environ['TEST_PERMISSION'])
 elif endpoint.endswith('/git/ref/heads/main'):
@@ -578,17 +585,35 @@ class RenderTests(PreviewHarness):
 
 WORKFLOW_FILE = ".github/workflows/opentofu-preview.yml"
 ZONE_FILE = f"{REGISTRY[ZONE_STACK]['root']}/main.tf"
+# A caller workflow: it calls the platform's reusable workflows.
+CALLER = """on: pull_request_target
+jobs:
+  preview:
+    uses: rm-industries/opentofu-platform/.github/workflows/opentofu-preview.yml@v0.1.0
+"""
+# A workflow that has nothing to do with OpenTofu.
+SITE_BUILD = """on: push
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: make site
+"""
+SITE_FILE = ".github/workflows/site.yml"
 
 
 class PolicyFirstPreviewTests(PreviewHarness):
     """Previews run main's workflows and platform tag, so a PR that changes them and stack configuration together
     would be judged by the wrong policy."""
 
-    def select_with_changes(self, *files, **overrides):
+    def select_with_changes(self, *files, contents=None, **overrides):
         changes = [file if isinstance(file, dict) else {"filename": file} for file in files]
         pull = {**PULL, "changed_files": len(changes), **overrides.pop("pull", {})}
+        if contents is None:
+            contents = {f"{WORKFLOW_FILE}@{BASE}": CALLER, f"{WORKFLOW_FILE}@{HEAD}": CALLER + "# changed\n"}
         return self.run_script(
-            "select", TEST_PULL=json.dumps(pull), TEST_FILES=json.dumps([changes]), **overrides,
+            "select", TEST_PULL=json.dumps(pull), TEST_FILES=json.dumps([changes]),
+            TEST_CONTENTS=json.dumps(contents), **overrides,
         )
 
     def test_a_pr_changing_behaviour_inputs_and_stack_configuration_fails_with_land_the_policy_change_first(self):
@@ -607,7 +632,7 @@ class PolicyFirstPreviewTests(PreviewHarness):
         self.assertLess(body.index(WORKFLOW_FILE), body.index(ZONE_FILE))
 
     def test_a_policy_only_pr_is_previewed(self):
-        for files in ((WORKFLOW_FILE,), ("opentofu-client.json", "credential-profiles.json", "README.md")):
+        for files in ((WORKFLOW_FILE,), ("opentofu-client.json", "README.md")):
             with self.subTest(files=files):
                 checked = self.select_with_changes(*files)
                 self.assertEqual(checked.returncode, 0, checked.stderr)
@@ -641,6 +666,71 @@ class PolicyFirstPreviewTests(PreviewHarness):
     def test_a_path_that_only_shares_a_stack_roots_prefix_is_not_stack_configuration(self):
         checked = self.select_with_changes(WORKFLOW_FILE, REGISTRY[ZONE_STACK]["root"] + "-notes.md")
         self.assertEqual(checked.returncode, 0, checked.stderr)
+
+    def test_a_workflow_that_does_not_call_the_platform_is_not_a_behaviour_input(self):
+        checked = self.select_with_changes(
+            {"filename": SITE_FILE, "status": "modified"}, ZONE_FILE,
+            contents={f"{SITE_FILE}@{BASE}": SITE_BUILD, f"{SITE_FILE}@{HEAD}": SITE_BUILD + "# changed\n"},
+        )
+        self.assertEqual(checked.returncode, 0, checked.stderr)
+        self.assertEqual(list(self.matrix()), list(REGISTRY))
+        self.assertFalse((self.folder / "request").exists())
+
+    def test_a_workflow_that_starts_calling_the_platform_is_a_behaviour_input(self):
+        checked = self.select_with_changes(
+            {"filename": SITE_FILE, "status": "modified"}, ZONE_FILE,
+            contents={f"{SITE_FILE}@{BASE}": SITE_BUILD, f"{SITE_FILE}@{HEAD}": CALLER},
+        )
+        self.assertIn("land the policy change first", checked.stderr)
+        self.assertIn(f"`{SITE_FILE}`", self.published_body())
+
+    def test_a_removed_caller_workflow_is_a_behaviour_input(self):
+        checked = self.select_with_changes(
+            {"filename": WORKFLOW_FILE, "status": "removed"}, ZONE_FILE, contents={f"{WORKFLOW_FILE}@{BASE}": CALLER},
+        )
+        self.assertIn("land the policy change first", checked.stderr)
+
+    def test_an_added_caller_workflow_is_a_behaviour_input(self):
+        checked = self.select_with_changes(
+            {"filename": SITE_FILE, "status": "added"}, ZONE_FILE, contents={f"{SITE_FILE}@{HEAD}": CALLER},
+        )
+        self.assertIn("land the policy change first", checked.stderr)
+
+    def test_an_unreadable_workflow_fails_closed(self):
+        checked = self.select_with_changes({"filename": SITE_FILE, "status": "modified"}, ZONE_FILE, contents={})
+        self.assertNotEqual(checked.returncode, 0)
+        self.assertIn("could not read the changed workflow", checked.stderr)
+        self.assertFalse((self.folder / "output").exists())
+
+    def test_credential_profiles_in_the_client_are_not_behaviour_inputs(self):
+        # Profiles reach a client only through the pinned platform tag, so a client file of that name changes nothing.
+        for path in ("credential-profiles.json", ".github/ci/credential-profiles.json"):
+            with self.subTest(path=path):
+                checked = self.select_with_changes(path, ZONE_FILE)
+                self.assertEqual(checked.returncode, 0, checked.stderr)
+                (self.folder / "output").unlink()
+
+    def test_shared_modules_are_stack_configuration(self):
+        checked = self.select_with_changes("opentofu-client.json", "modules/zone/main.tf")
+        self.assertIn("land the policy change first", checked.stderr)
+        self.assertIn("`modules/zone/main.tf`", self.published_body())
+
+    def test_a_rejected_new_entrys_root_is_stack_configuration(self):
+        rejected = {**NEW_ENTRY, "credential_profile": "not-a-profile"}
+        checked = self.select_with_changes(
+            "opentofu-client.json", f"{rejected['root']}/main.tf",
+            TEST_PR_REGISTRY=json.dumps({**REGISTRY, NEW_STACK: rejected}),
+        )
+        self.assertIn("land the policy change first", checked.stderr)
+        self.assertIn(f"`{rejected['root']}/main.tf`", self.published_body())
+
+    def test_a_removed_entrys_root_is_stack_configuration(self):
+        remaining = {name: entry for name, entry in REGISTRY.items() if name != ZONE_STACK}
+        checked = self.select_with_changes(
+            "opentofu-client.json", ZONE_FILE, TEST_PR_REGISTRY=json.dumps(remaining),
+        )
+        self.assertIn("land the policy change first", checked.stderr)
+        self.assertIn(f"`{ZONE_FILE}`", self.published_body())
 
     def test_an_incomplete_file_list_fails_closed(self):
         checked = self.select_with_changes(WORKFLOW_FILE, pull={"changed_files": 3001})

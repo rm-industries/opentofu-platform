@@ -154,6 +154,14 @@ class SampleClientPullRequest(SampleClientHarness):
         self.head = git("rev-parse", "HEAD")
         # GitHub's PR file list, from the real diff.
         self.files = [{"filename": name} for name in git("diff", "--name-only", self.base, self.head).splitlines()]
+        # GitHub's contents API for each changed workflow, at the base and the head.
+        self.contents = {
+            f"repos/{REPOSITORY}/contents/{file['filename']}?ref={ref}": {
+                "encoding": "base64",
+                "content": base64.b64encode(git("show", f"{ref}:{file['filename']}").encode()).decode(),
+            }
+            for file in self.files if file["filename"].startswith(".github/workflows/") for ref in (self.base, self.head)
+        }
         git("switch", "--quiet", "main")
         git("merge", "--quiet", "--no-ff", "--message", "Test merge", "change")
         self.merge, self.tree = git("rev-parse", "HEAD"), git("rev-parse", "HEAD^{tree}")
@@ -181,6 +189,7 @@ class SampleClientPullRequest(SampleClientHarness):
                 "parents": [{"sha": self.base}, {"sha": self.head}], "tree": {"sha": self.tree}},
             f"repos/{REPOSITORY}/contents/opentofu-stacks.json?ref={self.merge}": {
                 "encoding": "base64", "content": base64.b64encode(registry).decode()},
+            **self.contents,
         }
         harness.call(CALLERS / "opentofu-preview.yml", "preview")
         return harness

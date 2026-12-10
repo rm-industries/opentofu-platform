@@ -150,10 +150,10 @@ Fork PRs are never previewed or planned, because client repositories are public 
 
 A PR preview runs the workflows, platform tag and client configuration from `main`, never the PR's. A PR that changes both of these groups would be judged by the policy it replaces, so its preview fails with "land the policy change first" and a comment naming both groups of changed paths:
 
-- **Behaviour inputs:** anything under `.github/workflows/` (including the pinned platform tag), `opentofu-client.json`, and the credential profiles.
-- **Stack configuration:** anything under a registered stack's root, including a stack the PR adds to the registry.
+- **Behaviour inputs:** the OpenTofu caller workflows (any file under `.github/workflows/` whose `main` or PR version calls `rm-industries/opentofu-platform/.github/workflows/`, so including the pinned platform tag) and `opentofu-client.json`. Other workflows, such as a site build, don't count. Credential profiles aren't client files: they reach a client only through the pinned platform tag, so changing them means bumping that tag in a caller workflow.
+- **Stack configuration:** anything under `modules/`, or under the root of any stack that `main` registers or the PR's registry names, including a stack the PR adds, removes, or adds with an entry the preview rejects.
 
-Merge the behaviour change in its own PR, then update the configuration PR. A PR that changes only one group is previewed as usual. A change to `opentofu-stacks.json` alone is neither: new stacks follow the registry's own rules. When GitHub can't list every changed file, the preview fails rather than guess.
+Merge the behaviour change in its own PR, then update the configuration PR. A PR that changes only one group is previewed as usual. A change to `opentofu-stacks.json` alone is neither: new stacks follow the registry's own rules. When GitHub can't list every changed file, or a changed workflow can't be read, the preview fails rather than guess.
 
 The preview caller doesn't run on title or body edits. The delete and repository-risk opt-ins are reviews and comments, so no gate reads the PR's text, and an edit shouldn't re-run a credentialed plan. A PR retargeted to `main` is previewed on its next push or the next push to `main`. Merge approval holds until a matching preview exists.
 
