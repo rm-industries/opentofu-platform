@@ -102,6 +102,15 @@ class ValidateTest(unittest.TestCase):
                         f"{'.'.join(path)}: must not contain control characters",
                     ])
 
+    def test_an_item_category_must_be_a_1password_category(self):
+        manifest = complete()
+        manifest["onepassword"]["item_categories"]["passphrase"] = "Password"
+        manifest["onepassword"]["item_categories"]["cloudflare-admin"] = "API_CREDENTIAL"
+        self.assertEqual(client_manifest.validate(manifest), [
+            "onepassword.item_categories.cloudflare-admin: unknown item",
+            "onepassword.item_categories.passphrase: must be a 1Password item category, such as API_CREDENTIAL",
+        ])
+
     def test_unknown_fields_are_rejected(self):
         manifest = complete()
         manifest["vault"] = "Example Client"
@@ -255,6 +264,22 @@ class NamingCheckTest(unittest.TestCase):
                         f"onepassword.items.passphrase: {title!r} is a human, recovery or passphrase title: "
                         "write it '<Subject> — EX — <Purpose>' with em dashes only",
                     ])
+
+    def test_each_item_has_its_conventional_category(self):
+        self.assertEqual(client_manifest.resolve(minimal())["onepassword"]["item_categories"], {
+            "r2-state": "API_CREDENTIAL", "cloudflare-read": "API_CREDENTIAL", "cloudflare-write": "API_CREDENTIAL",
+            "passphrase": "PASSWORD", "plan-service-account": "API_CREDENTIAL",
+            "deploy-service-account": "API_CREDENTIAL", "plan-app": "SECURE_NOTE", "deploy-app": "SECURE_NOTE",
+        })
+
+    def test_a_category_override_must_match_the_convention(self):
+        manifest = minimal()
+        manifest["onepassword"] = {"item_categories": {
+            "passphrase": "SECURE_NOTE", "plan-app": "API_CREDENTIAL", "r2-state": "API_CREDENTIAL"}}
+        self.assertEqual(client_manifest.check_names(client_manifest.resolve(manifest)), [
+            "onepassword.item_categories.passphrase: 'SECURE_NOTE' must be PASSWORD",
+            "onepassword.item_categories.plan-app: 'API_CREDENTIAL' must be SECURE_NOTE",
+        ])
 
     def test_a_service_account_token_uses_1passwords_own_title(self):
         for title in ("EX OpenTofu Plan Token", "Service Account Auth Token - EX OpenTofu Plan",

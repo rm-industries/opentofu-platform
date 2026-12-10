@@ -24,6 +24,16 @@
       "deploy-service-account": "Service Account Auth Token: EX OpenTofu Deploy",
       "plan-app": "GitHub App – EX OpenTofu Plan",
       "deploy-app": "GitHub App – EX OpenTofu Deploy"
+    },
+    "item_categories": {
+      "r2-state": "API_CREDENTIAL",
+      "cloudflare-read": "API_CREDENTIAL",
+      "cloudflare-write": "API_CREDENTIAL",
+      "passphrase": "PASSWORD",
+      "plan-service-account": "API_CREDENTIAL",
+      "deploy-service-account": "API_CREDENTIAL",
+      "plan-app": "SECURE_NOTE",
+      "deploy-app": "SECURE_NOTE"
     }
   },
   "github_apps": {

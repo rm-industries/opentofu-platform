@@ -30,12 +30,23 @@ PASSPHRASE_ITEMS = ("passphrase",)
 SERVICE_ACCOUNT_ITEMS = {"plan-service-account": "plan", "deploy-service-account": "deploy"}
 APP_ITEMS = {"plan-app": "plan", "deploy-app": "deploy"}
 ITEM_KEYS = MACHINE_ITEMS + PASSPHRASE_ITEMS + tuple(SERVICE_ACCOUNT_ITEMS) + tuple(APP_ITEMS)
+# The 1Password item category each item must have.
+CATEGORIES = {key: "API_CREDENTIAL" for key in MACHINE_ITEMS + tuple(SERVICE_ACCOUNT_ITEMS)}
+CATEGORIES.update({key: "PASSWORD" for key in PASSPHRASE_ITEMS})
+CATEGORIES.update({key: "SECURE_NOTE" for key in APP_ITEMS})
+# Every category 1Password's item JSON accepts.
+ONEPASSWORD_CATEGORIES = frozenset((
+    "API_CREDENTIAL", "BANK_ACCOUNT", "CREDIT_CARD", "CRYPTO_WALLET", "DATABASE", "DOCUMENT", "DRIVER_LICENSE",
+    "EMAIL_ACCOUNT", "IDENTITY", "LOGIN", "MEDICAL_RECORD", "MEMBERSHIP", "OUTDOOR_LICENSE", "PASSPORT", "PASSWORD",
+    "REWARD_PROGRAM", "SECURE_NOTE", "SERVER", "SOCIAL_SECURITY_NUMBER", "SOFTWARE_LICENSE", "SSH_KEY",
+    "WIRELESS_ROUTER",
+))
 
 REQUIRED = ("code", "display_name", "organization", "domain", "email_on_domain", "authorization")
 TOP_LEVEL = REQUIRED + (
     "zone_id", "onepassword", "github_apps", "state_bucket", "pages_project", "quicken_customer",
 )
-ONEPASSWORD_KEYS = ("vault", "environments", "service_accounts", "items")
+ONEPASSWORD_KEYS = ("vault", "environments", "service_accounts", "items", "item_categories")
 AUTHORIZATION_KEYS = ("approver", "date", "scope", "agreement_link")
 
 # GitHub caps App names at 34 characters.
@@ -177,6 +188,16 @@ def validate(manifest):
     for key in ITEM_KEYS:
         if key in items:
             _check_text(errors, f"onepassword.items.{key}", items[key], "a non-empty title")
+    categories = onepassword.get("item_categories", {})
+    if not isinstance(categories, dict):
+        errors.append("onepassword.item_categories: must be an object")
+        categories = {}
+    for key in sorted(set(categories) - set(ITEM_KEYS)):
+        errors.append(f"onepassword.item_categories.{key}: unknown item")
+    for key in ITEM_KEYS:
+        if key in categories and categories[key] not in ONEPASSWORD_CATEGORIES:
+            errors.append(f"onepassword.item_categories.{key}: must be a 1Password item category, "
+                          "such as API_CREDENTIAL")
     if errors:
         return errors
     # Checks on the resolved names, which only make sense once the fields above are well formed.
@@ -230,6 +251,8 @@ def _resolve(manifest):
             "environments": environments,
             "service_accounts": service_accounts,
             "items": {key: items[key] for key in ITEM_KEYS},
+            "item_categories": {key: onepassword.get("item_categories", {}).get(key, CATEGORIES[key])
+                                for key in ITEM_KEYS},
         },
         "github_apps": apps,
         "state_bucket": manifest.get("state_bucket", f"{organization}-opentofu-state"),
@@ -293,6 +316,10 @@ def check_names(resolved):
             if title != expected or not parts or len(parts) != 2:
                 violations.append(f"{field}: {title!r} must be the SECURE_NOTE title {expected!r}, "
                                   "with one en dash and no other dash")
+    for key in ITEM_KEYS:
+        category = onepassword["item_categories"][key]
+        if category != CATEGORIES[key]:
+            violations.append(f"onepassword.item_categories.{key}: {category!r} must be {CATEGORIES[key]}")
     return violations
 
 
@@ -309,6 +336,14 @@ def _read(path):
         raise ManifestError(f"Can't read the client manifest {path}: {error.strerror}")
     except ValueError as error:
         raise ManifestError(f"The client manifest {path} is not valid JSON: {error}")
+
+
+def item_title(resolved, key):
+    return resolved["onepassword"]["items"][key]
+
+
+def item_category(resolved, key):
+    return resolved["onepassword"]["item_categories"][key]
 
 
 def get(resolved, key):

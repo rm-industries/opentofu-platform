@@ -122,6 +122,7 @@ class AppConversionTest(unittest.TestCase):
         self.assertNotIn(PEM, " ".join(calls[0]["argv"]))
         item = json.loads(calls[0]["stdin"])
         self.assertEqual(item["title"], "GitHub App – EX OpenTofu Plan")
+        self.assertEqual(item["category"], "SECURE_NOTE")
         fields = {field["label"]: field for field in item["fields"]}
         self.assertEqual(fields["private_key"]["value"], PEM)
         self.assertEqual(fields["private_key"]["type"], "CONCEALED")

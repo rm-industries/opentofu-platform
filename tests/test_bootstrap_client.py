@@ -122,6 +122,49 @@ class BootstrapHelperClientTest(unittest.TestCase):
         self.assertIn("domain: required", result.stderr)
 
 
+FAKE_OP = """#!/usr/bin/env python3
+import json, os, sys
+with open(os.environ["FAKE_OP_LOG"], "a") as log:
+    log.write(json.dumps({"argv": sys.argv[1:], "stdin": sys.stdin.read()}) + "\\n")
+"""
+
+
+class StoreItemCategoryTest(unittest.TestCase):
+    """Each vault item is created with the 1Password category the manifest resolves for it."""
+
+    def store(self, key, values):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        fake = Path(directory.name, "op")
+        fake.write_text(FAKE_OP)
+        fake.chmod(0o755)
+        log = Path(directory.name, "op.log")
+        env = {name: value for name, value in os.environ.items() if not name.startswith("BOOTSTRAP_")}
+        env.update(BOOTSTRAP_MANIFEST=write_manifest(self, OTHER_CLIENT), FAKE_OP_LOG=str(log),
+                   PATH=f"{directory.name}:{os.environ['PATH']}")
+        result = subprocess.run([sys.executable, str(HELPER), "store-item", key, "--vault-id", "vault123"],
+                                input="\0".join(values), capture_output=True, text=True, env=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = [json.loads(line) for line in log.read_text().splitlines()]
+        self.assertEqual(len(calls), 1)
+        return json.loads(calls[0]["stdin"])
+
+    def test_cloudflare_credentials_are_api_credentials(self):
+        self.assertEqual(self.store("r2-state", ["key-id", "key-secret"])["category"], "API_CREDENTIAL")
+        self.assertEqual(self.store("cloudflare-read", ["token"])["category"], "API_CREDENTIAL")
+        self.assertEqual(self.store("cloudflare-write", ["token"])["category"], "API_CREDENTIAL")
+
+    def test_service_account_tokens_are_api_credentials(self):
+        item = self.store("deploy-service-account", ["token"])
+        self.assertEqual((item["title"], item["category"]),
+                         ("Service Account Auth Token: ZZ OpenTofu Deploy", "API_CREDENTIAL"))
+
+    def test_item_category_prints_the_resolved_category(self):
+        manifest = write_manifest(self, OTHER_CLIENT)
+        self.assertEqual(helper_output("item-category", "passphrase", manifest=manifest), "PASSWORD\n")
+        self.assertEqual(helper_output("item-category", "plan-app", manifest=manifest), "SECURE_NOTE\n")
+
+
 def run_bash(script, manifest=None, **env):
     base = {key: value for key, value in os.environ.items() if not key.startswith("BOOTSTRAP_")}
     if manifest:
@@ -167,13 +210,28 @@ class WizardClientTest(unittest.TestCase):
         self.assertIn("BOOTSTRAP_VAULT_ID", result.stdout + result.stderr)
 
 
+class WizardPassphraseTest(unittest.TestCase):
+    def test_the_passphrase_is_generated_with_the_manifests_category(self):
+        manifest = write_manifest(self, OTHER_CLIENT)
+        script = (f'source "{WIZARD}"; load_manifest; ensure_vault() {{ :; }}; st_get() {{ printf vault123; }}; '
+                  'item_exists() { [[ $1 != passphrase || -n "${created:-}" ]]; }; ref() { :; }; pause() { :; }; '
+                  'op() { if [[ "$1 $2" == "item create" ]]; then created=1; printf "%s\\n" "$@" >&2; fi; }; '
+                  'stage_4')
+        result = run_bash(script, manifest)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        arguments = result.stderr.splitlines()
+        self.assertIn("--category", arguments)
+        self.assertEqual(arguments[arguments.index("--category") + 1], "password")
+        self.assertIn("OpenTofu — ZZ — State Encryption", arguments)
+
+
 class NoHardCodedNamesTest(unittest.TestCase):
     """Every naming default lives in scripts/client_manifest.py; the bootstrap only reads the manifest."""
 
     PATTERNS = (
         r"OpenTofu (Plan|Deploy|State)", r"CI - ", "GitHub App –", "Service Account Auth Token",
         r"Cloudflare - ", "State Encryption", "example-org", r"\bEX\b", r"BOOTSTRAP_(ORGANIZATION|CODE|VAULT_NAME)",
-        r"opentofu-state",
+        r"opentofu-state", r"(?i)category[ =]+[\"']?(password|api_credential|secure_note)",
     )
 
     def test_the_bootstrap_has_no_vault_environment_item_or_app_names(self):

@@ -77,7 +77,11 @@ def manifest_value(key):
 
 
 def item_title(key):
-    return client()["onepassword"]["items"][key]
+    return client_manifest.item_title(client(), key)
+
+
+def item_category(key):
+    return client_manifest.item_category(client(), key)
 
 
 class Role:
@@ -185,11 +189,13 @@ def manifest_form(role, state):
 """
 
 
-def vault_item(title, fields):
-    """Build a 1Password item; fields are (label, value, concealed) tuples."""
+def vault_item(key, fields):
+    """Build the 1Password item for a canonical key, with the manifest's title and category.
+
+    Fields are (label, value, concealed) tuples."""
     return {
-        "title": title,
-        "category": "SECURE_NOTE",
+        "title": item_title(key),
+        "category": item_category(key),
         "fields": [
             {"id": label, "label": label, "type": "CONCEALED" if concealed else "STRING", "value": value}
             for label, value, concealed in fields
@@ -253,7 +259,7 @@ def convert_app(role, state, vault_id, redirect):
     app = exchange_manifest_code(code)
     secrets = [app.get("pem"), app.get("client_secret"), app.get("webhook_secret"), code]
     item = vault_item(
-        item_title(f"{role}-app"),
+        f"{role}-app",
         [
             ("app_id", str(app["id"]), False),
             ("slug", app["slug"], False),
@@ -457,7 +463,7 @@ def store_item(key, vault_id, values):
     title, fields = item_title(key), ITEM_FIELDS[key]
     if not fields or len(values) != len(fields) or not all(values):
         raise HelperError(f"Expected {len(fields or ())} non-empty value(s) for {title!r}.")
-    item = vault_item(title, [(field, value, True) for field, value in zip(fields, values)])
+    item = vault_item(key, [(field, value, True) for field, value in zip(fields, values)])
     op_create_item(vault_id, item, values)
 
 
@@ -705,6 +711,10 @@ def main(argv=None):
     command.add_argument("key")
 
     command = add("item-title", lambda a: print(item_title(a.key)), "Print a canonical vault item's title.")
+    command.add_argument("key", choices=sorted(ITEM_FIELDS))
+
+    command = add("item-category", lambda a: print(item_category(a.key)),
+                  "Print a canonical vault item's 1Password category, such as API_CREDENTIAL.")
     command.add_argument("key", choices=sorted(ITEM_FIELDS))
 
     command = add("find-item", lambda a: print(find_item(a.vault_id, a.key)), "Print a canonical vault item's ID.")

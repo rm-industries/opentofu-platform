@@ -234,6 +234,8 @@ op_environment_name() { helper role "$1" op_environment_name; }
 service_account_name() { helper role "$1" service_account; }
 github_environment() { helper role "$1" github_environment; }
 item_title() { helper item-title "$1"; }
+# op_category ITEM prints the item's category from the manifest in the form `op item create --category` takes.
+op_category() { helper item-category "$1" | tr '[:upper:]_' '[:lower:] '; }
 
 # ask_id KEY "Prompt" asks until the value passes the state file's format check.
 ask_id() {
@@ -479,7 +481,7 @@ stage_4() {
     if item_exists passphrase; then
       note "The state passphrase already exists; keeping it."
     else
-      op item create --category password --title "$passphrase" --vault "$vault_id" \
+      op item create --category "$(op_category passphrase)" --title "$passphrase" --vault "$vault_id" \
         --generate-password='letters,digits,64' >/dev/null
       printf '  %s✓ generated%s the state passphrase inside 1Password\n' "$GREEN" "$RESET"
     fi
