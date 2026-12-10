@@ -1,0 +1,19 @@
+# Agent notes
+
+This repository is public. Never add a client's names, domains, account, zone, App or installation IDs, or real email addresses. Fixtures use `example.com`, `example-org` and `example-site`. `tests/test_no_client_data.py` enforces this.
+
+- Policy: `.github/ci/plan_policy.py` (rollout policy) and `scripts/reviewed_plan.py` (per-change classification and unknown values).
+- Profiles: `scripts/stack_profiles.py`, one `StackProfile` per credential profile. Credential environments are in `.github/ci/credential-profiles.json`.
+- Client config: `opentofu-client.json` in the client repository, read by `stack_profiles.client_config()`. The shape is in the README. The test fixture is `tests/fixtures/opentofu-client.json`.
+- Bootstrap: `scripts/bootstrap/`, parameterized by the `BOOTSTRAP_*` variables.
+- Tests: `tests/`. `tests/registry_fixture.py` points the CI code at a temporary stack registry and the fixture client config.
+
+Run the tests:
+
+```sh
+PATH=/opt/homebrew/bin:$PATH python3 -m unittest discover -s tests
+bash scripts/check-opentofu.sh
+bash tests/check-private-tofu-plan.sh
+```
+
+The code must run on Python 3.9, and the shell scripts need bash 5.
