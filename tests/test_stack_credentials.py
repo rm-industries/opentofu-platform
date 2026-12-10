@@ -1,0 +1,223 @@
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+
+WRAPPER = Path(__file__).resolve().parents[1] / ".github/ci/with-stack-credentials.sh"
+
+# The fake op binary stands in for one 1Password Environment per role. Each
+# Environment uses the same variable names, and the role decides the values.
+FAKE_OP = r'''#!/bin/bash
+[[ "$1 $2 $3 $4" == "run --environment $EXPECTED_ENVIRONMENT --" ]] || exit 90
+for name in R2_STATE_ACCESS_KEY_ID R2_STATE_SECRET_ACCESS_KEY TOFU_STATE_PASSPHRASE CLOUDFLARE_API_TOKEN \
+            GITHUB_APP_ID GITHUB_APP_INSTALLATION_ID GITHUB_APP_PRIVATE_KEY_PEM \
+            AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN TF_VAR_shared_state_passphrase \
+            GH_TOKEN GITHUB_TOKEN; do
+  [[ -z "${!name:-}" ]] || exit 91
+done
+shift 4
+role=${EXPECTED_ENVIRONMENT#ex-ci-}
+pem() { printf -- "-----BEGIN %s-----%s-----END %s-----" "PRIVATE KEY" "$1" "PRIVATE KEY"; }
+export R2_STATE_ACCESS_KEY_ID=state-key R2_STATE_SECRET_ACCESS_KEY=state-secret TOFU_STATE_PASSPHRASE=fixture-passphrase
+export CLOUDFLARE_API_TOKEN="cloudflare-$role" GITHUB_APP_ID="app-$role" GITHUB_APP_INSTALLATION_ID="installation-$role"
+if [[ "$role" == plan ]]; then export GITHUB_APP_PRIVATE_KEY_PEM="$(pem cGxhbg==)"; fi
+if [[ "$role" == deploy ]]; then export GITHUB_APP_PRIVATE_KEY_PEM="$(pem ZGVwbG95)"; fi
+if [[ -n "${OMIT:-}" ]]; then unset "$OMIT"; fi
+exec "$@"
+'''
+
+# The command stands in for OpenTofu and prints only names and non-secret fixture values.
+PROBE = r'''
+for name in OP_SERVICE_ACCOUNT_TOKEN GH_TOKEN GITHUB_TOKEN AWS_SESSION_TOKEN R2_STATE_ACCESS_KEY_ID \
+            R2_STATE_SECRET_ACCESS_KEY TOFU_STATE_PASSPHRASE GITHUB_APP_ID GITHUB_APP_INSTALLATION_ID \
+            GITHUB_APP_PRIVATE_KEY_PEM CLOUDFLARE_API_TOKEN TF_VAR_cloudflare_zone_id TF_VAR_cloudflare_account_id \
+            TF_VAR_github_app_id TF_VAR_github_app_installation_id TF_VAR_github_app_private_key \
+            ORGANIZATION_BILLING_EMAIL TF_VAR_billing_email; do
+  if [[ -n "${!name:-}" ]]; then printf '%s=%s\0' "$name" "${!name}"; fi
+done
+printf 'AWS_ACCESS_KEY_ID=%s\0AWS_SECRET_ACCESS_KEY=%s\0AWS_ENDPOINT_URL_S3=%s\0AWS_REGION=%s\0' \
+  "$AWS_ACCESS_KEY_ID" "$AWS_SECRET_ACCESS_KEY" "$AWS_ENDPOINT_URL_S3" "$AWS_REGION"
+printf 'TF_VAR_shared_state_passphrase=%s\0' "$TF_VAR_shared_state_passphrase"
+'''
+
+# The registered stack each profile's tests run as. Only the organization stack receives the billing email.
+STACK_IDS = {
+    "cloudflare-zone": "example-zone",
+    "github-repositories": "github-repositories",
+    "website-hosting": "example-website",
+}
+ORGANIZATION_STACK = "github-organization"
+
+STATE = {
+    "AWS_ACCESS_KEY_ID": "state-key",
+    "AWS_SECRET_ACCESS_KEY": "state-secret",
+    "AWS_ENDPOINT_URL_S3": "https://fixture-account.r2.cloudflarestorage.com",
+    "AWS_REGION": "auto",
+    "TF_VAR_shared_state_passphrase": "fixture-passphrase",
+}
+
+
+class StackCredentialsTest(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        op = Path(directory.name, "op")
+        op.write_text(FAKE_OP)
+        op.chmod(0o700)
+        self.env = {
+            **os.environ, "PATH": directory.name + ":" + os.environ["PATH"],
+            "CREDENTIAL_SOURCE": "onepassword-service-account",
+            "OP_SERVICE_ACCOUNT_TOKEN": "service-account-token",
+            "R2_STATE_ENDPOINT": "https://fixture-account.r2.cloudflarestorage.com",
+            "R2_STATE_REGION": "auto",
+            "TF_VAR_cloudflare_zone_id": "fixture-zone",
+            "TF_VAR_cloudflare_account_id": "fixture-account",
+            "ORGANIZATION_BILLING_EMAIL": "billing@example.com",
+            # Inherited credentials that must never reach OpenTofu.
+            "AWS_ACCESS_KEY_ID": "inherited-key", "AWS_SECRET_ACCESS_KEY": "inherited-secret",
+            "AWS_SESSION_TOKEN": "inherited-session", "CLOUDFLARE_API_TOKEN": "inherited-cloudflare",
+            "GITHUB_APP_ID": "inherited-app", "GITHUB_APP_PRIVATE_KEY_PEM": "inherited-pem",
+            "TF_VAR_shared_state_passphrase": "inherited-passphrase",
+            "GH_TOKEN": "workflow-token", "GITHUB_TOKEN": "workflow-token",
+            "TF_VAR_billing_email": "inherited-billing",
+        }
+
+    def load(self, profile, role, **overrides):
+        environment = {"read": "ex-ci-plan", "write": "ex-ci-deploy"}.get(role, "ex-ci-plan")
+        env = {**self.env, "CREDENTIAL_PROFILE": profile, "OP_ENVIRONMENT_ID": environment,
+               "EXPECTED_ENVIRONMENT": environment, "STACK_ID": STACK_IDS.get(profile), **overrides}
+        env = {key: value for key, value in env.items() if value is not None}
+        result = subprocess.run(["bash", str(WRAPPER), role, "bash", "-c", PROBE],
+                                env=env, capture_output=True, text=True)
+        return result, dict(item.split("=", 1) for item in result.stdout.split("\0") if item)
+
+    def test_cloudflare_zone_roles_see_only_their_own_token_and_state(self):
+        for role, environment in (("read", "plan"), ("write", "deploy")):
+            with self.subTest(role=role):
+                result, seen = self.load("cloudflare-zone", role)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(seen, {
+                    **STATE, "CLOUDFLARE_API_TOKEN": f"cloudflare-{environment}",
+                    "TF_VAR_cloudflare_zone_id": "fixture-zone",
+                })
+
+    def test_github_repository_roles_see_only_their_own_app_and_state(self):
+        for role, environment, key in (("read", "plan", "cGxhbg=="), ("write", "deploy", "ZGVwbG95")):
+            with self.subTest(role=role):
+                result, seen = self.load("github-repositories", role)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(seen, {
+                    **STATE, "TF_VAR_github_app_id": f"app-{environment}",
+                    "TF_VAR_github_app_installation_id": f"installation-{environment}",
+                    "TF_VAR_github_app_private_key": f"-----BEGIN PRIVATE KEY-----\n{key}\n-----END PRIVATE KEY-----",  # gitleaks:allow (a fake key)
+                })
+
+    def test_website_hosting_roles_see_their_cloudflare_token_account_zone_and_app(self):
+        for role, environment, key in (("read", "plan", "cGxhbg=="), ("write", "deploy", "ZGVwbG95")):
+            with self.subTest(role=role):
+                result, seen = self.load("website-hosting", role)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(seen, {
+                    **STATE, "CLOUDFLARE_API_TOKEN": f"cloudflare-{environment}",
+                    "TF_VAR_cloudflare_account_id": "fixture-account",
+                    "TF_VAR_cloudflare_zone_id": "fixture-zone",
+                    "TF_VAR_github_app_id": f"app-{environment}",
+                    "TF_VAR_github_app_installation_id": f"installation-{environment}",
+                    "TF_VAR_github_app_private_key": f"-----BEGIN PRIVATE KEY-----\n{key}\n-----END PRIVATE KEY-----",  # gitleaks:allow (a fake key)
+                })
+
+    def test_organization_stack_also_sees_the_billing_email_from_its_github_environment(self):
+        for role, environment, key in (("read", "plan", "cGxhbg=="), ("write", "deploy", "ZGVwbG95")):
+            with self.subTest(role=role):
+                result, seen = self.load("github-repositories", role, STACK_ID=ORGANIZATION_STACK)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(seen, {
+                    **STATE, "TF_VAR_github_app_id": f"app-{environment}",
+                    "TF_VAR_github_app_installation_id": f"installation-{environment}",
+                    "TF_VAR_github_app_private_key": f"-----BEGIN PRIVATE KEY-----\n{key}\n-----END PRIVATE KEY-----",  # gitleaks:allow (a fake key)
+                    "TF_VAR_billing_email": "billing@example.com",
+                })
+
+    def test_organization_stack_without_a_billing_email_fails_before_the_command_runs(self):
+        for value in (None, ""):
+            for role in ("read", "write"):
+                with self.subTest(value=value, role=role):
+                    result, seen = self.load("github-repositories", role, STACK_ID=ORGANIZATION_STACK,
+                                             ORGANIZATION_BILLING_EMAIL=value)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(seen, {})
+                    self.assertIn("ORGANIZATION_BILLING_EMAIL", result.stderr)
+
+    def test_missing_stack_id_fails_before_the_command_runs(self):
+        for profile in STACK_IDS:
+            with self.subTest(profile=profile):
+                result, seen = self.load(profile, "read", STACK_ID=None)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(seen, {})
+                self.assertIn("STACK_ID", result.stderr)
+
+    def test_missing_value_fails_before_the_command_runs(self):
+        cases = [
+            ("cloudflare-zone", name) for name in (
+                "R2_STATE_ACCESS_KEY_ID", "R2_STATE_SECRET_ACCESS_KEY", "TOFU_STATE_PASSPHRASE", "CLOUDFLARE_API_TOKEN",
+            )
+        ] + [
+            ("github-repositories", name) for name in (
+                "GITHUB_APP_ID", "GITHUB_APP_INSTALLATION_ID", "GITHUB_APP_PRIVATE_KEY_PEM",
+            )
+        ] + [
+            ("website-hosting", name) for name in (
+                "R2_STATE_ACCESS_KEY_ID", "TOFU_STATE_PASSPHRASE", "CLOUDFLARE_API_TOKEN",
+                "GITHUB_APP_ID", "GITHUB_APP_INSTALLATION_ID", "GITHUB_APP_PRIVATE_KEY_PEM",
+            )
+        ]
+        for profile, name in cases:
+            for role in ("read", "write"):
+                with self.subTest(profile=profile, missing=name, role=role):
+                    result, seen = self.load(profile, role, OMIT=name)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(seen, {})
+                    self.assertIn(name, result.stderr)
+
+    def test_missing_workflow_configuration_fails_before_the_command_runs(self):
+        for profile, name in (
+            ("cloudflare-zone", "R2_STATE_ENDPOINT"), ("cloudflare-zone", "R2_STATE_REGION"),
+            ("cloudflare-zone", "TF_VAR_cloudflare_zone_id"), ("github-repositories", "OP_SERVICE_ACCOUNT_TOKEN"),
+            ("github-repositories", "OP_ENVIRONMENT_ID"), ("github-repositories", "CREDENTIAL_PROFILE"),
+            ("website-hosting", "TF_VAR_cloudflare_account_id"), ("website-hosting", "TF_VAR_cloudflare_zone_id"),
+            ("website-hosting", "OP_SERVICE_ACCOUNT_TOKEN"),
+        ):
+            with self.subTest(missing=name):
+                result, seen = self.load(profile, "read", **{name: None})
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(seen, {})
+                if name.startswith("TF_VAR_"):
+                    self.assertIn(name, result.stderr)
+
+    def test_state_region_other_than_auto_is_rejected(self):
+        for region in ("us-east-1", "AUTO", "auto "):
+            with self.subTest(region=region):
+                result, seen = self.load("cloudflare-zone", "read", R2_STATE_REGION=region)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(seen, {})
+                self.assertIn("R2_STATE_REGION", result.stderr)
+
+    def test_only_the_service_account_source_roles_and_profiles_are_accepted(self):
+        for profile, role, source in (
+            ("cloudflare-zone", "read", "github"),
+            ("cloudflare-zone", "read", None),
+            ("github-repositories", "write", "onepassword-oidc"),
+            ("cloudflare-zone", "admin", "onepassword-service-account"),
+            ("cloudflare", "read", "onepassword-service-account"),
+            ("unregistered-profile", "write", "onepassword-service-account"),
+        ):
+            with self.subTest(profile=profile, role=role, source=source):
+                result, seen = self.load(profile, role, CREDENTIAL_SOURCE=source)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(seen, {})
+
+
+if __name__ == "__main__":
+    unittest.main()

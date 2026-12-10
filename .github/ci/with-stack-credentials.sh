@@ -1,0 +1,105 @@
+#!/usr/bin/env bash
+# Load one role's credentials from its 1Password Environment, then run the command.
+# Usage: with-stack-credentials.sh read|write command [args...]
+set -euo pipefail
+
+fail() {
+  echo "$1" >&2
+  exit 1
+}
+
+require() {
+  local name
+  for name in "$@"; do
+    [[ -n "${!name:-}" ]] || fail "Missing $name. Check the 1Password Environment and the GitHub environment."
+  done
+}
+
+if [[ "${CREDENTIAL_SOURCE:-}" != onepassword-service-account ]]; then
+  fail 'OpenTofu operations require a scoped 1Password service account.'
+fi
+
+loaded=false
+if [[ "${1:-}" == loaded ]]; then
+  loaded=true
+  shift
+fi
+role=${1:-}
+[[ "$role" == read || "$role" == write ]] || fail 'Expected the credential role read or write.'
+profile=${CREDENTIAL_PROFILE:-}
+[[ "$profile" == cloudflare-zone || "$profile" == github-repositories || "$profile" == website-hosting ]] ||
+  fail 'Expected the credential profile cloudflare-zone, github-repositories or website-hosting.'
+(( $# > 1 )) || fail 'Expected a command to run with the loaded credentials.'
+[[ -n "${STACK_ID:-}" ]] || fail 'Missing STACK_ID. The workflow must name the registered stack.'
+
+# Values each 1Password Environment supplies, and the variables derived from them.
+environment_values=(
+  R2_STATE_ACCESS_KEY_ID R2_STATE_SECRET_ACCESS_KEY TOFU_STATE_PASSPHRASE CLOUDFLARE_API_TOKEN
+  GITHUB_APP_ID GITHUB_APP_INSTALLATION_ID GITHUB_APP_PRIVATE_KEY_PEM
+)
+derived_values=(
+  AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_SECURITY_TOKEN AWS_PROFILE
+  AWS_SHARED_CREDENTIALS_FILE AWS_CONFIG_FILE AWS_ENDPOINT_URL AWS_ENDPOINT_URL_S3 AWS_REGION AWS_DEFAULT_REGION
+  TF_VAR_shared_state_passphrase TF_VAR_github_app_id TF_VAR_github_app_installation_id TF_VAR_github_app_private_key
+  GH_TOKEN GITHUB_TOKEN
+)
+
+# R2 accepts only the region auto; anything else is a misconfigured variable.
+require_auto_region() {
+  require R2_STATE_REGION
+  [[ "$R2_STATE_REGION" == auto ]] || fail 'R2_STATE_REGION must be auto for Cloudflare R2.'
+}
+
+if [[ "$loaded" == false ]]; then
+  require OP_SERVICE_ACCOUNT_TOKEN OP_ENVIRONMENT_ID R2_STATE_ENDPOINT
+  require_auto_region
+  unset "${environment_values[@]}" "${derived_values[@]}"
+  exec op run --environment "$OP_ENVIRONMENT_ID" -- bash "$0" loaded "$@"
+fi
+shift
+unset OP_SERVICE_ACCOUNT_TOKEN GH_TOKEN GITHUB_TOKEN
+
+require R2_STATE_ENDPOINT R2_STATE_ACCESS_KEY_ID R2_STATE_SECRET_ACCESS_KEY TOFU_STATE_PASSPHRASE
+require_auto_region
+export AWS_ENDPOINT_URL_S3="$R2_STATE_ENDPOINT" AWS_REGION=auto
+export AWS_ACCESS_KEY_ID="$R2_STATE_ACCESS_KEY_ID" AWS_SECRET_ACCESS_KEY="$R2_STATE_SECRET_ACCESS_KEY"
+export TF_VAR_shared_state_passphrase="$TOFU_STATE_PASSPHRASE"
+
+load_github_app() {
+  require GITHUB_APP_ID GITHUB_APP_INSTALLATION_ID GITHUB_APP_PRIVATE_KEY_PEM
+  export TF_VAR_github_app_id="$GITHUB_APP_ID" TF_VAR_github_app_installation_id="$GITHUB_APP_INSTALLATION_ID"
+  TF_VAR_github_app_private_key=$(python3 "$(dirname "$0")/github-app-pem.py" GITHUB_APP_PRIVATE_KEY_PEM)
+  export TF_VAR_github_app_private_key
+}
+
+case "$profile" in
+  cloudflare-zone)
+    require CLOUDFLARE_API_TOKEN TF_VAR_cloudflare_zone_id
+    export CLOUDFLARE_API_TOKEN
+    unset TF_VAR_cloudflare_account_id
+    ;;
+  github-repositories)
+    load_github_app
+    unset CLOUDFLARE_API_TOKEN TF_VAR_cloudflare_zone_id TF_VAR_cloudflare_account_id
+    ;;
+  website-hosting)
+    require CLOUDFLARE_API_TOKEN TF_VAR_cloudflare_account_id TF_VAR_cloudflare_zone_id
+    load_github_app
+    export CLOUDFLARE_API_TOKEN
+    ;;
+esac
+
+# The organization settings stack needs the billing email, a non-secret variable on the plan and apply GitHub
+# environments. No other stack receives it.
+if [[ "$STACK_ID" == github-organization ]]; then
+  [[ "$profile" == github-repositories ]] || fail 'The organization stack uses the github-repositories profile.'
+  require ORGANIZATION_BILLING_EMAIL
+  export TF_VAR_billing_email="$ORGANIZATION_BILLING_EMAIL"
+else
+  unset TF_VAR_billing_email
+fi
+unset ORGANIZATION_BILLING_EMAIL
+
+unset R2_STATE_ACCESS_KEY_ID R2_STATE_SECRET_ACCESS_KEY TOFU_STATE_PASSPHRASE
+unset GITHUB_APP_ID GITHUB_APP_INSTALLATION_ID GITHUB_APP_PRIVATE_KEY_PEM
+exec "$@"
