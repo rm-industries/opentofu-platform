@@ -222,6 +222,19 @@ class PreviewWorkflowTest(unittest.TestCase):
         self.assertEqual(comment["permissions"], {"contents": "read", "pull-requests": "write"})
         self.assertEqual(comment["needs"], ["platform", "gate", "plan"])
 
+    def test_the_fork_notice_holds_no_credentials_and_runs_no_pr_code(self):
+        notice = self.entry["fork-notice"]
+        self.assertNotIn("environment", notice)
+        self.assertNotIn("needs", notice)
+        self.assertEqual(notice["permissions"], {"pull-requests": "write"})
+        self.assertIn("github.event_name == 'pull_request_target'", notice["if"])
+        # No checkout or action runs, so no PR file is ever read, and no PR-controlled text reaches the script.
+        self.assertTrue(all("uses" not in step for step in notice["steps"]))
+        text = json.dumps(notice)
+        self.assertNotRegex(text, r"secrets\.|id-token|OP_|R2_|head\.ref|\.title|\.body|head\.label")
+        for step in notice["steps"]:
+            self.assertNotIn("${{", step["run"])
+
     def test_preview_plans_share_the_state_concurrency_group_without_cancellation(self):
         concurrency = self.preview["plan"]["concurrency"]
         self.assertEqual((concurrency["group"], concurrency["cancel-in-progress"]), ("${{ matrix.state_group }}", False))

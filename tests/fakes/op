@@ -1,14 +1,30 @@
 #!/usr/bin/env python3
-"""A stand-in 1Password CLI for the workflow harness: `op run --environment ID -- command` with fixture values."""
+"""A stand-in 1Password CLI for the workflow harness: `op run --environment ID -- command` with fixture values.
+
+CI authorizes it with a service-account token. A local run stands in for the desktop app with FAKE_OP_SESSION:
+`unlocked` authorizes it, `locked` hangs as an unanswered unlock prompt does, `stubborn` hangs and ignores SIGTERM,
+and `signed-out` fails. A hanging `op` writes its process ID to op.pid. FAKE_OP_EXTRA is a JSON object of further
+values the Environment loads, standing in for a misconfigured or hostile Environment."""
 
 import json
 import os
+import signal
 import sys
+import time
 
 if sys.argv[1:3] != ["run", "--environment"] or len(sys.argv) < 6 or sys.argv[4] != "--":
     sys.exit("fake op: expected op run --environment ID -- command")
 token = os.environ.get("OP_SERVICE_ACCOUNT_TOKEN", "")
-if not token:
+session = os.environ.get("FAKE_OP_SESSION")
+if session in {"locked", "stubborn"}:
+    if session == "stubborn":
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    with open(os.path.join(os.environ["FAKE_LOGS"], "op.pid"), "w") as pid:
+        print(os.getpid(), file=pid)
+    time.sleep(3600)
+if session == "signed-out":
+    sys.exit("[ERROR] fake op: account is not signed in")
+if not token and session != "unlocked":
     sys.exit("fake op: no service-account token")
 with open(os.path.join(os.environ["FAKE_LOGS"], "op.log"), "a") as log:
     print(json.dumps({"environment": sys.argv[3], "token": token}), file=log)
@@ -17,5 +33,6 @@ os.environ.update({
     "TOFU_STATE_PASSPHRASE": "fixture-state-passphrase", "CLOUDFLARE_API_TOKEN": "fixture-cloudflare-token",
     "GITHUB_APP_ID": "1", "GITHUB_APP_INSTALLATION_ID": "2",
     "GITHUB_APP_PRIVATE_KEY_PEM": "-----BEGIN PRIVATE KEY-----Zml4dHVyZQ==-----END PRIVATE KEY-----",
+    **json.loads(os.environ.get("FAKE_OP_EXTRA", "{}")),
 })
 os.execvp(sys.argv[5], sys.argv[5:])

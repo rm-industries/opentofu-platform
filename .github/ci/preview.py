@@ -12,7 +12,7 @@ import sys
 import time
 from urllib.parse import quote
 
-from deployment import sha256
+from deployment import paginated, sha256
 from plan_policy import PROFILES, rollout_policy
 from stacks import ID, load_profiles, load_stacks, stack_entry
 
@@ -38,6 +38,18 @@ INVALID_ENTRY = (
     "This new registry entry is invalid, so it was not planned. It needs a well-formed ID and state identity, "
     "a root under `stacks/`, and a credential profile defined on `main`."
 )
+# Paths in a client repository that change how previews and plans behave. A preview always runs main's
+# workflows, platform tag and client configuration, so a PR that changes these together with stack configuration
+# would be judged by the wrong policy. Credential profiles are not among them: they reach a client only through the
+# pinned platform tag. The stack registry has its own new-stack rules and is not one of them either.
+BEHAVIOUR_INPUTS = ("opentofu-client.json",)
+# A workflow file is a behaviour input only when it is an OpenTofu caller: its base or head content calls the
+# platform's reusable workflows. Unrelated workflows, such as a site build, are not.
+WORKFLOW_DIRECTORY = ".github/workflows/"
+PLATFORM_WORKFLOWS = "rm-industries/opentofu-platform/.github/workflows/"
+# Shared modules configure every stack that uses them.
+SHARED_CONFIGURATION = ("modules/",)
+MAX_LISTED_PATHS = 20
 COLLIDING_ENTRY = (
     "This new stack was not planned. Its root or state identity is already used by a stack on `main` "
     "or by another new stack in this PR. Give each stack a unique root and state identity."
@@ -103,8 +115,7 @@ def is_preview_comment(comment):
 
 
 def existing_comment(repo, number):
-    pages = api(f"repos/{repo}/issues/{number}/comments", "--paginate", "--slurp")
-    comments = [comment for page in pages for comment in page if is_preview_comment(comment)]
+    comments = [comment for comment in paginated(f"repos/{repo}/issues/{number}/comments") if is_preview_comment(comment)]
     if len(comments) > 1:
         raise PreviewError("Multiple automation preview comments need maintainer review.")
     return comments[0] if comments else None
@@ -127,8 +138,7 @@ def targets():
     if os.environ["GITHUB_EVENT_NAME"] == "pull_request_target":
         pulls = [event()["pull_request"]]
     else:
-        pages = api(f"repos/{repo}/pulls?state=open&per_page=100", "--paginate", "--slurp")
-        pulls = [pull for page in pages for pull in page]
+        pulls = paginated(f"repos/{repo}/pulls?state=open&per_page=100")
     repo_id = int(os.environ["GITHUB_REPOSITORY_ID"])
     matches = [
         {"number": int(pull["number"])} for pull in pulls
@@ -231,6 +241,88 @@ def preview_stacks(proposed):
     return planned, rejected
 
 
+def changed_files(repo, number, pull):
+    """Every file the PR adds, changes, removes or renames. Fails closed when GitHub truncates the list."""
+    files = paginated(f"repos/{repo}/pulls/{number}/files?per_page=100")
+    if len(files) != pull["changed_files"]:
+        raise PreviewError("GitHub did not list every changed file, so the policy-first rule cannot be checked.")
+    return files
+
+
+def file_sides(file):
+    """The (path, side) pairs a changed file exists at: the base before the change and the head after it."""
+    sides = []
+    if file.get("status") != "added":
+        sides.append((file.get("previous_filename") or file["filename"], "base"))
+    if file.get("status") != "removed":
+        sides.append((file["filename"], "head"))
+    return [(path, side) for path, side in sides if isinstance(path, str)]
+
+
+def calls_platform(repo, path, ref):
+    try:
+        response = api(f"repos/{repo}/contents/{quote(path, safe='/')}?ref={ref}")
+        if response["encoding"] != "base64":
+            raise ValueError(path)
+        content = base64.b64decode(response["content"]).decode()
+    except (subprocess.CalledProcessError, KeyError, TypeError, ValueError):
+        raise PreviewError(
+            f"OpenTofu preview could not read the changed workflow `{path}`, so the policy-first rule cannot be "
+            "checked."
+        ) from None
+    return PLATFORM_WORKFLOWS.lower() in content.lower()
+
+
+def policy_first_conflict(repo, files, refs, stacks, proposed):
+    """The behaviour inputs and the stack configuration a PR changes, when it changes both.
+
+    Stack configuration is every root main registers, every root the test merge's registry names (accepted,
+    colliding or rejected), and the shared modules.
+    """
+    roots = {stack["root"] for stack in stacks.values()}
+    roots.update(
+        entry["root"] for entry in (proposed or {}).values()
+        if isinstance(entry, dict) and isinstance(entry.get("root"), str)
+    )
+    prefixes = (*SHARED_CONFIGURATION, *(root.rstrip("/") + "/" for root in roots if root.strip("/")))
+    paths = sorted({path for file in files for path, _ in file_sides(file)})
+    configuration = [path for path in paths if path.startswith(prefixes)]
+    if not configuration:
+        return None
+    behaviour = {path for path in paths if path in BEHAVIOUR_INPUTS}
+    behaviour.update(
+        path for file in files for path, side in file_sides(file)
+        if path.startswith(WORKFLOW_DIRECTORY) and calls_platform(repo, path, refs[side])
+    )
+    return (sorted(behaviour), configuration) if behaviour else None
+
+
+def listed(paths):
+    lines = [f"- `{path}`" for path in paths[:MAX_LISTED_PATHS]]
+    if len(paths) > MAX_LISTED_PATHS:
+        lines.append(f"- and {len(paths) - MAX_LISTED_PATHS} more")
+    return "\n".join(lines)
+
+
+def block_policy_first(repo, number, previous, head, base, conflict):
+    behaviour, configuration = conflict
+    body = "\n\n".join([
+        f"{MARKER}\n### OpenTofu preview blocked: land the policy change first",
+        f"Current head `{head}` · Base `{base}`",
+        "Previews and plans run the workflows, platform tag and client configuration from `main`, so this PR "
+        "would be judged by the policy it replaces. Merge the behaviour change in its own PR, then update this PR "
+        "with only the stack configuration.",
+        "Behaviour inputs (workflows, client configuration, credential profiles):\n" + listed(behaviour),
+        "Stack configuration:\n" + listed(configuration),
+    ])
+    if not previous or previous["body"] != body:
+        save_comment(repo, number, previous, body)
+    raise PreviewError(
+        "This PR changes behaviour inputs and stack configuration together: land the policy change first. "
+        f"Behaviour inputs: {', '.join(behaviour)}. Stack configuration: {', '.join(configuration)}."
+    )
+
+
 def evidence_retained(repo, number, evidence, stacks):
     if evidence["stacks"].keys() != stacks.keys() or any(
         result["status"] not in {"changes", "no-changes"} or result["state_identity"] != stacks[name]["state_identity"]
@@ -242,10 +334,10 @@ def evidence_retained(repo, number, evidence, stacks):
     run = api(root)
     if run["run_attempt"] != attempt or run.get("conclusion") in {"cancelled", "timed_out", "stale"}:
         return False
-    pages = api(f"{root}/artifacts?per_page=100", "--paginate", "--slurp")
+    artifacts = paginated(f"{root}/artifacts?per_page=100", "artifacts")
     now = datetime.now(timezone.utc)
     names = {f"preview-{number}-{attempt}-{name}" for name in stacks}
-    matches = [artifact for page in pages for artifact in page["artifacts"] if artifact["name"] in names]
+    matches = [artifact for artifact in artifacts if artifact["name"] in names]
     return (
         len(matches) == len(names) and {artifact["name"] for artifact in matches} == names
         and all(retained(artifact, now) for artifact in matches)
@@ -286,7 +378,13 @@ def select():
                 "GitHub could not provide a current test merge. Resolve merge conflicts, update the PR, or rerun the workflow.",
             )
         return
-    stacks, rejected = preview_stacks(proposed_registry(repo, merge))
+    proposed = proposed_registry(repo, merge)
+    stacks, rejected = preview_stacks(proposed)
+    conflict = policy_first_conflict(
+        repo, changed_files(repo, number, pull), {"base": base, "head": head}, stacks, proposed,
+    )
+    if conflict:
+        block_policy_first(repo, number, previous, head, base, conflict)
     if not stacks and not rejected:
         # No stack is registered on main or added by this PR, so there is nothing to preview.
         return
