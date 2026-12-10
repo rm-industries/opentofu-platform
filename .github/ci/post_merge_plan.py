@@ -56,7 +56,7 @@ def write_artifact(private_directory, artifact_directory, purpose):
         print("This plan requires explicit repository-risk opt-in in the matching PR.")
     elif policy == "delete":
         print(PROFILES[profile].delete_notice)
-    if purpose == "verify":
+    if purpose in {"verify", "local plan"}:
         return
 
     # A zero-change or blocked plan still records that it observed newer state.
