@@ -6,11 +6,10 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import re
+import sys
 
-
-# The client repository: OPENTOFU_CLIENT_ROOT, or the working directory. The workflows run the platform's code
-# from its own checkout, so this is never the platform itself.
-REPOSITORY = Path(os.environ.get("OPENTOFU_CLIENT_ROOT") or ".").resolve()
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+from stack_profiles import client_root  # noqa: E402
 
 
 ID = r"[a-z0-9][a-z0-9-]*"
@@ -52,9 +51,10 @@ def stack_entry(name, entry, profiles, repository):
 
 
 def load_stacks():
-    registry = json.loads((REPOSITORY / "opentofu-stacks.json").read_text())
+    repository = client_root()
+    registry = json.loads((repository / "opentofu-stacks.json").read_text())
     profiles = load_profiles()
-    return {name: stack_entry(name, entry, profiles, REPOSITORY) for name, entry in registry.items()}
+    return {name: stack_entry(name, entry, profiles, repository) for name, entry in registry.items()}
 
 
 def main():

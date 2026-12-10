@@ -12,12 +12,18 @@ from pathlib import Path
 from plan_rendering import FIELDS, GITHUB_FIELDS, HOSTING_RENDERERS, ZONE_RENDERERS
 
 
+def client_root():
+    """The client repository: OPENTOFU_CLIENT_ROOT, or the working directory, read at each call. The workflows run
+    the platform's code from its own checkout, so this is never the platform itself."""
+    return Path(os.environ.get("OPENTOFU_CLIENT_ROOT") or ".").resolve()
+
+
 def client_config_path():
-    """The client repository's configuration, beside its stack registry in OPENTOFU_CLIENT_ROOT or the working
-    directory. OPENTOFU_CLIENT_CONFIG overrides the path."""
+    """The client repository's configuration, beside its stack registry in the client root.
+    OPENTOFU_CLIENT_CONFIG overrides the path."""
     if os.environ.get("OPENTOFU_CLIENT_CONFIG"):
         return Path(os.environ["OPENTOFU_CLIENT_CONFIG"])
-    return Path(os.environ.get("OPENTOFU_CLIENT_ROOT") or ".") / "opentofu-client.json"
+    return client_root() / "opentofu-client.json"
 
 
 def client_config():

@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -65,6 +66,19 @@ class ClientLayoutTest(unittest.TestCase):
 
     def test_the_client_configuration_comes_from_the_named_client_root(self):
         self.assertEqual(self.zone(self.workspace, OPENTOFU_CLIENT_ROOT=str(self.client)), "example.net")
+
+    def test_both_readers_resolve_the_client_root_when_called_not_when_imported(self):
+        sys.path[:0] = [str(ROOT / ".github/ci"), str(ROOT / "scripts")]
+        self.addCleanup(lambda: [sys.path.remove(path) for path in (str(ROOT / ".github/ci"), str(ROOT / "scripts"))])
+        import stack_profiles
+        import stacks
+
+        self.assertIs(stacks.client_root, stack_profiles.client_root)
+        with patch.dict(os.environ, {"OPENTOFU_CLIENT_ROOT": str(self.client)}):
+            os.environ.pop("OPENTOFU_CLIENT_CONFIG", None)
+            self.assertEqual(stack_profiles.client_root(), self.client)
+            self.assertEqual(list(stacks.load_stacks()), ["example-zone"])
+            self.assertEqual(stack_profiles.client_config()["zone"], "example.net")
 
     def test_stack_scripts_run_platform_code_against_the_client_stack(self):
         # A stand-in OpenTofu wrapper records which stack it planned. The script must find it in the platform
