@@ -233,5 +233,22 @@ class PreviewWorkflowTest(unittest.TestCase):
                          [(1, "preview-${{ inputs.pr_number }}-${{ github.run_attempt }}-${{ matrix.id }}")])
 
 
+class ValidateWorkflowTest(unittest.TestCase):
+    def test_every_check_runs_on_pull_requests_pushes_to_main_and_release_tags(self):
+        validate = workflow("validate.yml")
+        self.assertEqual(validate["on"], {"pull_request": None, "push": {"branches": ["main"], "tags": ["v*"]}})
+        self.assertEqual(set(validate["jobs"]),
+                         {"formatting-and-opentofu", "unit-tests", "sample-client", "secret-scanning"})
+        for job_name, job in validate["jobs"].items():
+            with self.subTest(job_name):
+                self.assertNotIn("if", job)
+
+    def test_secret_scanning_scans_the_whole_history_when_there_is_no_pull_request(self):
+        run = jobs("validate.yml")["secret-scanning"]["steps"][-1]["run"]
+        self.assertIn('if [ -n "$PR_BASE_SHA" ]; then', run)
+        self.assertIn('--log-opts="$PR_BASE_SHA..$PR_HEAD_SHA" .', run)
+        self.assertIn('"$RUNNER_TEMP/gitleaks" git --redact=100 --no-banner .\n', run)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,7 +1,11 @@
-name: Pull request validation
+name: Validation
 
+# Every check also runs on main and on each release tag, so a tag clients pin was validated as tagged.
 on:
   pull_request:
+  push:
+    branches: [main]
+    tags: ["v*"]
 
 permissions:
   contents: read
@@ -86,7 +90,8 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Scan commits introduced by the pull request
+      # A pull request scans the commits it introduces. A push to main or a release tag scans the whole history.
+      - name: Scan for secrets
         env:
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
@@ -97,4 +102,8 @@ jobs:
             --output "$archive"
           printf '%s  %s\n' 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb "$archive" | sha256sum --check
           tar -xzf "$archive" -C "$RUNNER_TEMP" gitleaks
-          "$RUNNER_TEMP/gitleaks" git --redact=100 --no-banner --log-opts="$PR_BASE_SHA..$PR_HEAD_SHA" .
+          if [ -n "$PR_BASE_SHA" ]; then
+            "$RUNNER_TEMP/gitleaks" git --redact=100 --no-banner --log-opts="$PR_BASE_SHA..$PR_HEAD_SHA" .
+          else
+            "$RUNNER_TEMP/gitleaks" git --redact=100 --no-banner .
+          fi
