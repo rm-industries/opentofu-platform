@@ -1,0 +1,21 @@
+#!/usr/bin/env python3
+"""A stand-in 1Password CLI for the workflow harness: `op run --environment ID -- command` with fixture values."""
+
+import json
+import os
+import sys
+
+if sys.argv[1:3] != ["run", "--environment"] or len(sys.argv) < 6 or sys.argv[4] != "--":
+    sys.exit("fake op: expected op run --environment ID -- command")
+token = os.environ.get("OP_SERVICE_ACCOUNT_TOKEN", "")
+if not token:
+    sys.exit("fake op: no service-account token")
+with open(os.path.join(os.environ["FAKE_LOGS"], "op.log"), "a") as log:
+    print(json.dumps({"environment": sys.argv[3], "token": token}), file=log)
+os.environ.update({
+    "R2_STATE_ACCESS_KEY_ID": "fixture-state-key", "R2_STATE_SECRET_ACCESS_KEY": "fixture-state-secret",
+    "TOFU_STATE_PASSPHRASE": "fixture-state-passphrase", "CLOUDFLARE_API_TOKEN": "fixture-cloudflare-token",
+    "GITHUB_APP_ID": "1", "GITHUB_APP_INSTALLATION_ID": "2",
+    "GITHUB_APP_PRIVATE_KEY_PEM": "-----BEGIN PRIVATE KEY-----Zml4dHVyZQ==-----END PRIVATE KEY-----",
+})
+os.execvp(sys.argv[5], sys.argv[5:])
