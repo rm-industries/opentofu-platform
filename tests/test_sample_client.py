@@ -48,6 +48,13 @@ ENVIRONMENTS = {
 }
 
 
+# The plan each sample stack's fake `tofu` returns. SampleClientStackTest keeps them in step with the stacks.
+FIXTURE_PLANS = {
+    WEBSITE_ROOT: creation_plan,
+    ORGANIZATION_ROOT: lambda: organization_plan(["update"], SETTINGS, ENABLED),
+}
+
+
 def github(event_name, sha=MAIN):
     return {"repository": REPOSITORY, "repository_id": 321, "sha": sha, "ref": "refs/heads/main",
             "event_name": event_name, "run_id": 7001, "run_attempt": 1, "token": "fixture-github-token"}
@@ -56,10 +63,7 @@ def github(event_name, sha=MAIN):
 class SampleClientHarness(unittest.TestCase):
     def harness(self, event_name, sha=MAIN):
         harness = Harness(self, CLIENT, github(event_name, sha), VARIABLES, ENVIRONMENTS)
-        harness.plans = {
-            WEBSITE_ROOT: creation_plan(),
-            ORGANIZATION_ROOT: organization_plan(["update"], SETTINGS, ENABLED),
-        }
+        harness.plans = {root: plan() for root, plan in FIXTURE_PLANS.items()}
         return harness
 
 
@@ -223,6 +227,23 @@ class SampleClientPreviewTest(SampleClientHarness):
 
 class SampleClientStackTest(unittest.TestCase):
     """Checks of the client's own stack files, carried over from the client repository this platform came from."""
+
+    def test_each_fixture_plan_changes_exactly_the_resources_its_stack_declares(self):
+        # The fake tofu returns a fixture plan, so a stack edit must not leave its fixture describing another stack.
+        registered = {entry["root"] for entry in json.loads((CLIENT / "opentofu-stacks.json").read_text()).values()}
+        self.assertEqual(set(FIXTURE_PLANS), registered)
+        for root, plan in FIXTURE_PLANS.items():
+            with self.subTest(root):
+                declared = {
+                    (f"{kind}.{name}", kind)
+                    for config in sorted((CLIENT / root).glob("*.tf"))
+                    for kind, name in re.findall(r'^resource "([a-z0-9_]+)" "([A-Za-z0-9_-]+)" \{',
+                                                 config.read_text(), re.M)
+                }
+                self.assertTrue(declared)
+                planned = {(change["address"], change["type"]) for change in plan()["resource_changes"]
+                           if change.get("mode", "managed") == "managed"}
+                self.assertEqual(planned, declared)
 
     def test_the_billing_email_variable_is_sensitive(self):
         versions = (CLIENT / ORGANIZATION_ROOT / "versions.tf").read_text()
