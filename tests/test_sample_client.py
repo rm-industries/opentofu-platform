@@ -159,7 +159,7 @@ class SampleClientPullRequest(SampleClientHarness):
         self.merge, self.tree = git("rev-parse", "HEAD"), git("rev-parse", "HEAD^{tree}")
         self.origin = origin
 
-    def preview(self, head_repository_id=321):
+    def preview(self, head_repository_id=321, action="opened"):
         harness = self.last_harness = self.harness("pull_request_target", sha=self.base)
         if getattr(self, "website_plan", None):
             harness.plans[WEBSITE_ROOT] = self.website_plan
@@ -169,7 +169,7 @@ class SampleClientPullRequest(SampleClientHarness):
             "changed_files": len(self.files),
             "head": {"sha": self.head, "repo": {"id": head_repository_id}}, "base": {"ref": "main", "repo": {"id": 321}},
         }
-        (harness.root / "event.json").write_text(json.dumps({"pull_request": pull, "sender": USER}))
+        (harness.root / "event.json").write_text(json.dumps({"action": action, "pull_request": pull, "sender": USER}))
         registry = (CLIENT / "opentofu-stacks.json").read_bytes()
         harness.gh_responses = {
             f"repos/{REPOSITORY}/pulls/12": pull,
@@ -232,10 +232,28 @@ class SampleClientPreviewTest(SampleClientPullRequest):
         self.assertIn(HOSTING_APPLY_BLOCK, website)
         self.assertNotIn(HOSTING_APPLY_BLOCK, body[:body.index("#### example-website")])
 
-    def test_a_fork_pr_is_not_previewed(self):
+    def test_a_fork_pr_gets_no_preview_or_plan_and_a_comment_says_why(self):
         harness = self.preview(head_repository_id=999)
         self.assertIn(("opentofu-preview.yml", "preview", "skipped", None), harness.jobs)
-        self.assertEqual((harness.log("gh"), harness.log("op"), harness.log("tofu")), ([], [], []))
+        self.assertEqual((harness.log("op"), harness.log("tofu")), ([], []))
+        self.assertEqual([checkout for checkout in harness.checkouts if checkout[1] not in (None, PLATFORM_SHA)], [])
+        writes = harness.log("gh")
+        self.assertEqual([write[:3] for write in writes],
+                         [[f"repos/{REPOSITORY}/issues/12/comments", "--method", "POST"]])
+        body = writes[0][4].split("=", 1)[1]
+        self.assertIn("fork", body)
+        self.assertIn("No OpenTofu preview or plan runs for pull requests from forks", body)
+        notice = [job for job in harness.jobs if job[:2] == ("opentofu-preview.yml", "fork-notice")]
+        self.assertEqual(notice, [("opentofu-preview.yml", "fork-notice", None, {})])
+
+    def test_a_fork_pr_is_noted_once_not_on_every_push(self):
+        harness = self.preview(head_repository_id=999, action="synchronize")
+        self.assertEqual(harness.log("gh"), [])
+        self.assertIn(("opentofu-preview.yml", "fork-notice", "skipped", None), harness.jobs)
+
+    def test_a_same_repository_pr_gets_no_fork_notice(self):
+        harness = self.preview()
+        self.assertIn(("opentofu-preview.yml", "fork-notice", "skipped", None), harness.jobs)
 
 
 class SampleClientPolicyFirstTest(SampleClientPullRequest):

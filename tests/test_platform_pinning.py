@@ -94,6 +94,11 @@ class PlatformJobShapeTest(unittest.TestCase):
                     continue
                 with self.subTest(workflow=name, job=job_name):
                     steps = job["steps"]
+                    if all("uses" not in step for step in steps):
+                        # A job with no checkout, such as the fork notice, runs no repository code at all.
+                        for step in steps:
+                            self.assertNotRegex(step["run"], r"\.opentofu-platform|\.github/ci|scripts/")
+                        continue
                     platform_checkouts = [index for index, step in enumerate(steps)
                                           if step.get("with", {}).get("path") == PLATFORM_DIR]
                     self.assertEqual(len(platform_checkouts), 1)
