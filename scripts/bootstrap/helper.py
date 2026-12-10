@@ -89,9 +89,9 @@ class Role:
 
     The names come from the client manifest; the rest is fixed by the platform."""
 
-    def __init__(self, name, title, level, cloudflare_item, other, github_environment):
+    def __init__(self, name, level, cloudflare_item, other, github_environment):
         self.name = name
-        self.title = title
+        self.title = client_manifest.ROLE_TITLES[name]
         self.upper = name.upper()
         self.permission_level = level
         self.cloudflare_item = cloudflare_item
@@ -100,21 +100,22 @@ class Role:
 
     @property
     def app_name(self):
-        return client()["github_apps"][self.name]
+        return client_manifest.app_name(client(), self.name)
 
     @property
     def op_environment_name(self):
-        return client()["onepassword"]["environments"][self.name]
+        return client_manifest.environment(client(), self.name)
 
     @property
     def service_account(self):
-        return client()["onepassword"]["service_accounts"][self.name]
+        return client_manifest.service_account(client(), self.name)
 
 
 ROLES = {
-    "plan": Role("plan", "Plan", "read", "cloudflare-read", "deploy", "tofu-plan"),
-    "deploy": Role("deploy", "Deploy", "write", "cloudflare-write", "plan", "tofu-apply"),
+    "plan": Role("plan", "read", "cloudflare-read", "deploy", "tofu-plan"),
+    "deploy": Role("deploy", "write", "cloudflare-write", "plan", "tofu-apply"),
 }
+assert tuple(ROLES) == client_manifest.ROLES
 ROLE_FIELDS = ("title", "upper", "app_name", "other", "github_environment", "op_environment_name", "service_account")
 
 # Repository and organization permissions both Apps hold: read for Plan,

@@ -182,6 +182,8 @@ DEFAULT_VAULT_ID="${BOOTSTRAP_VAULT_ID:-}"
 DEFAULT_CLOUDFLARE_ACCOUNT_ID="${BOOTSTRAP_CLOUDFLARE_ACCOUNT_ID:-}"
 
 helper() { python3 "$HELPER" "$@"; }
+# vault_helper COMMAND... runs a helper command against the client's vault.
+vault_helper() { helper "$@" --vault-id "$(st_get VAULT_ID)"; }
 
 # load_manifest reads the client's names from the manifest. helper.py refuses a
 # manifest that fails the schema or the naming check, listing every problem.
@@ -252,12 +254,12 @@ ask_id() {
 # ref ITEM FIELD prints the op:// reference for a canonical vault item field.
 ref() {
   local item_id
-  item_id=$(helper find-item "$1" --vault-id "$(st_get VAULT_ID)") || return 1
+  item_id=$(vault_helper find-item "$1") || return 1
   printf 'op://%s/%s/%s' "$(st_get VAULT_ID)" "$item_id" "$2"
 }
 item_exists() {
   dry && return 1
-  helper find-item "$1" --vault-id "$(st_get VAULT_ID)" >/dev/null 2>&1
+  vault_helper find-item "$1" >/dev/null 2>&1
 }
 
 # store_secret_item ITEM "Prompt"... captures one hidden value per prompt and
@@ -275,7 +277,7 @@ store_secret_item() {
   if item_exists "$item"; then
     note "Already in the vault: $title."
     confirm "Replace it with a new value?" || return 0
-    op item delete "$(helper find-item "$item" --vault-id "$vault_id")" --vault "$vault_id" --archive >/dev/null
+    op item delete "$(vault_helper find-item "$item")" --vault "$vault_id" --archive >/dev/null
   fi
   local values=() prompt
   for prompt in "$@"; do
@@ -285,7 +287,7 @@ store_secret_item() {
     values+=("$_WIZARD_SECRET")
   done
   unset _WIZARD_SECRET
-  printf '%s\0' "${values[@]}" | helper store-item "$item" --vault-id "$vault_id"
+  printf '%s\0' "${values[@]}" | vault_helper store-item "$item"
   values=()
   printf '  %s✓ stored%s %s in the vault\n' "$GREEN" "$RESET" "$title"
 }
@@ -383,7 +385,7 @@ stage_2() {
 
 # ── Stage 3 ────────────────────────────────────────────────────────────────
 create_app() {
-  local role="$1" upper vault_id name; upper=$(role_upper "$role"); vault_id=$(st_get VAULT_ID); name=$(app_name "$role")
+  local role="$1" upper name; upper=$(role_upper "$role"); name=$(app_name "$role")
   if ! dry && [[ -n "$(st_get "${upper}_APP_ID")" ]]; then return 0; fi
   if item_exists "$role-app"; then
     note "The vault already holds this App's credentials; recording its IDs."
@@ -413,7 +415,7 @@ create_app() {
   fi
   _WIZARD_SECRET=""
   ask_secret _WIZARD_SECRET "Paste the URL (hidden):" || fail "No input; stopping."
-  output=$(printf '%s' "$_WIZARD_SECRET" | helper convert-app "$role" --state "$state" --vault-id "$vault_id") || rc=$?
+  output=$(printf '%s' "$_WIZARD_SECRET" | vault_helper convert-app "$role" --state "$state") || rc=$?
   unset _WIZARD_SECRET
   rm -rf "$form_dir"
   local app_id app_slug
@@ -456,7 +458,7 @@ install_app() {
     pause "Press Enter once it's installed on All repositories."
   done
   st_set "${upper}_INSTALLATION_ID" "$installation"
-  op item edit "$(helper find-item "$role-app" --vault-id "$(st_get VAULT_ID)")" \
+  op item edit "$(vault_helper find-item "$role-app")" \
     --vault "$(st_get VAULT_ID)" "installation_id[text]=$installation" >/dev/null
   printf '  %s✓ recorded%s the installation ID in the vault\n' "$GREEN" "$RESET"
 }
@@ -472,12 +474,15 @@ stage_3() {
 }
 
 # ── Stage 4 ────────────────────────────────────────────────────────────────
+# The items stage 4 expects in the vault before the Environments are filled.
+VAULT_ITEMS=(r2-state cloudflare-read cloudflare-write plan-app deploy-app passphrase)
+
 stage_4() {
   ensure_vault
   local vault_id item missing=() passphrase; vault_id=$(st_get VAULT_ID); passphrase=$(item_title passphrase)
   if dry; then
     would "generate the state passphrase inside 1Password as '$passphrase', unless it exists"
-    for item in r2-state cloudflare-read cloudflare-write plan-app deploy-app passphrase; do
+    for item in "${VAULT_ITEMS[@]}"; do
       would "check the vault holds '$(item_title "$item")'"
     done
   else
@@ -488,7 +493,7 @@ stage_4() {
         --generate-password='letters,digits,64' >/dev/null
       printf '  %s✓ generated%s the state passphrase inside 1Password\n' "$GREEN" "$RESET"
     fi
-    for item in r2-state cloudflare-read cloudflare-write plan-app deploy-app passphrase; do
+    for item in "${VAULT_ITEMS[@]}"; do
       item_exists "$item" || missing+=("$(item_title "$item")")
     done
     (( ${#missing[@]} == 0 )) || fail "Missing from the vault: ${missing[*]}. Rerun the earlier stages."
@@ -541,7 +546,7 @@ sync_op_environment() {
     would "copy the $(role_title "$role") values from the vault into the Environment '$(op_environment_name "$role")'"
     return 0
   fi
-  helper env-sync "$role" --vault-id "$(st_get VAULT_ID)" \
+  vault_helper env-sync "$role" \
     --environment-id "$(st_get "$(role_upper "$role")_OP_ENVIRONMENT_ID")"
 }
 
@@ -553,7 +558,7 @@ verify_op_environment() {
     return 0
   fi
   printf '\n'; say "Checking the $(service_account_name "$role") service account through op run…"
-  helper verify-environment "$role" --vault-id "$(st_get VAULT_ID)" \
+  vault_helper verify-environment "$role" \
     --environment-id "$(st_get "${upper}_OP_ENVIRONMENT_ID")" \
     --other-environment-id "$(st_get "$(role_upper "$other")_OP_ENVIRONMENT_ID")" \
     --app-id "$(st_get "${upper}_APP_ID")"
@@ -657,7 +662,7 @@ usage() {
 
 run_wizard() {
 
-local start="" only="" status="" plan number name stage_names=("")
+local start="" only="" status="" stage_list number name stage_names=("")
 while (( $# )); do
   case "$1" in
     --manifest|--from|--stage)
@@ -684,11 +689,11 @@ load_manifest
 if dry; then
   enable_dry_run
   # A dry run ignores the state file: it shows every stage asked for.
-  plan=$(helper state --file /dev/null plan --from "${only:-${start:-1}}") || return 2
-  [[ -z "$only" ]] || plan=$only
+  stage_list=$(helper state --file /dev/null plan --from "${only:-${start:-1}}") || return 2
+  [[ -z "$only" ]] || stage_list=$only
   printf '\n%s%s  %s infrastructure bootstrap: dry run%s\n' "$BOLD" "$BLUE" "$ORG" "$RESET"
   note "Nothing is created, changed or stored. Values found while running show as <NAME>."
-  for number in $plan; do
+  for number in $stage_list; do
     _STAGE_INDEX=$((number - 1))
     stage "${stage_names[$number]}"
     "stage_$number"
@@ -697,14 +702,14 @@ if dry; then
   return 0
 fi
 
-plan=$(helper state --file "$STATE_FILE" plan ${start:+--from "$start"}) || return 2
-if [[ -z "$plan" ]]; then
+stage_list=$(helper state --file "$STATE_FILE" plan ${start:+--from "$start"}) || return 2
+if [[ -z "$stage_list" ]]; then
   say "Every stage is done. Rerun one with --from N."; return 0
 fi
 
 preflight
 banner "$ORG infrastructure bootstrap"
-for number in $plan; do
+for number in $stage_list; do
   _STAGE_INDEX=$((number - 1))
   stage "${stage_names[$number]}"
   "stage_$number"

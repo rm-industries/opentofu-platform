@@ -14,6 +14,7 @@ bootstrap wizard, the onboarding skills) reads names through `resolve()`.
 """
 
 import argparse
+import collections
 import datetime
 import json
 import re
@@ -24,16 +25,6 @@ ROLES = ("plan", "deploy")
 ROLE_TITLES = {"plan": "Plan", "deploy": "Deploy"}
 MISSING = "missing"
 
-# 1Password item keys, grouped by the naming rule each title follows.
-MACHINE_ITEMS = ("r2-state", "cloudflare-read", "cloudflare-write")
-PASSPHRASE_ITEMS = ("passphrase",)
-SERVICE_ACCOUNT_ITEMS = {"plan-service-account": "plan", "deploy-service-account": "deploy"}
-APP_ITEMS = {"plan-app": "plan", "deploy-app": "deploy"}
-ITEM_KEYS = MACHINE_ITEMS + PASSPHRASE_ITEMS + tuple(SERVICE_ACCOUNT_ITEMS) + tuple(APP_ITEMS)
-# The 1Password item category each item must have.
-CATEGORIES = {key: "API_CREDENTIAL" for key in MACHINE_ITEMS + tuple(SERVICE_ACCOUNT_ITEMS)}
-CATEGORIES.update({key: "PASSWORD" for key in PASSPHRASE_ITEMS})
-CATEGORIES.update({key: "SECURE_NOTE" for key in APP_ITEMS})
 # Every category 1Password's item JSON accepts.
 ONEPASSWORD_CATEGORIES = frozenset((
     "API_CREDENTIAL", "BANK_ACCOUNT", "CREDIT_CARD", "CRYPTO_WALLET", "DATABASE", "DOCUMENT", "DRIVER_LICENSE",
@@ -82,6 +73,75 @@ def _split(title, dash):
     if any(not part or part.strip() != part or any(_is_dash(c) for c in part) for part in parts):
         return None
     return parts
+
+
+
+def _machine_rule(title, names, purpose):
+    parts = _split(title, HYPHEN)
+    if not parts or len(parts) != 3 or parts[1] != names.code:
+        return (f"is a machine credential: write it '<Service> - {names.code} - <Purpose>' "
+                "with ASCII hyphens only")
+
+
+def _passphrase_rule(title, names, _):
+    parts = _split(title, EM_DASH)
+    if not parts or len(parts) != 3 or parts[1] != names.code:
+        return (f"is a human, recovery or passphrase title: write it "
+                f"'<Subject> {EM_DASH} {names.code} {EM_DASH} <Purpose>' with em dashes only")
+
+
+def _service_account_title(names, role):
+    return f"Service Account Auth Token: {names.service_accounts[role]}"
+
+
+def _service_account_rule(title, names, role):
+    expected = _service_account_title(names, role)
+    if title != expected:
+        return f"must be 1Password's own title, {expected!r}"
+
+
+def _app_title(names, role):
+    return f"GitHub App {EN_DASH} {names.apps[role]}"
+
+
+def _app_rule(title, names, role):
+    expected = _app_title(names, role)
+    parts = _split(title, EN_DASH)
+    if title != expected or not parts or len(parts) != 2:
+        return f"must be the SECURE_NOTE title {expected!r}, with one en dash and no other dash"
+
+
+# The names an item's default title and rule draw on.
+_Names = collections.namedtuple("_Names", "code apps service_accounts")
+# What each kind of 1Password item follows: its default title, its naming rule (a problem, or None) and its
+# category. The defaults and rules take the item's argument from ITEMS: a purpose or a role.
+ItemKind = collections.namedtuple("ItemKind", "default rule category")
+ITEM_KINDS = {
+    "machine credential": ItemKind(lambda names, purpose: f"Cloudflare - {names.code} - OpenTofu {purpose}",
+                                   _machine_rule, "API_CREDENTIAL"),
+    "passphrase": ItemKind(lambda names, _: f"OpenTofu {EM_DASH} {names.code} {EM_DASH} State Encryption",
+                           _passphrase_rule, "PASSWORD"),
+    # 1Password creates these items itself, with its own title.
+    "service-account token": ItemKind(_service_account_title, _service_account_rule, "API_CREDENTIAL"),
+    "GitHub App": ItemKind(_app_title, _app_rule, "SECURE_NOTE"),
+}
+# Every canonical 1Password item: its key -> (kind, argument).
+ITEMS = {
+    "r2-state": ("machine credential", "State"),
+    "cloudflare-read": ("machine credential", "Plan"),
+    "cloudflare-write": ("machine credential", "Deploy"),
+    "passphrase": ("passphrase", None),
+    "plan-service-account": ("service-account token", "plan"),
+    "deploy-service-account": ("service-account token", "deploy"),
+    "plan-app": ("GitHub App", "plan"),
+    "deploy-app": ("GitHub App", "deploy"),
+}
+ITEM_KEYS = tuple(ITEMS)
+
+
+def _kind(key):
+    kind, argument = ITEMS[key]
+    return ITEM_KINDS[kind], argument
 
 
 class ManifestError(Exception):
@@ -238,16 +298,11 @@ def _resolve(manifest):
     service_accounts.update(onepassword.get("service_accounts", {}))
     tokens = {key: f"{code} OpenTofu {key}" for key in TOKEN_KEYS}
     tokens.update(manifest.get("cloudflare_tokens", {}))
-    items = {
-        "r2-state": f"Cloudflare - {code} - OpenTofu State",
-        "cloudflare-read": f"Cloudflare - {code} - OpenTofu Plan",
-        "cloudflare-write": f"Cloudflare - {code} - OpenTofu Deploy",
-        "passphrase": f"OpenTofu {EM_DASH} {code} {EM_DASH} State Encryption",
-    }
-    for key, role in SERVICE_ACCOUNT_ITEMS.items():
-        items[key] = f"Service Account Auth Token: {service_accounts[role]}"
-    for key, role in APP_ITEMS.items():
-        items[key] = f"GitHub App {EN_DASH} {apps[role]}"
+    names = _Names(code, apps, service_accounts)
+    items = {}
+    for key in ITEM_KEYS:
+        kind, argument = _kind(key)
+        items[key] = kind.default(names, argument)
     items.update(onepassword.get("items", {}))
     resolved = {
         "code": code,
@@ -261,7 +316,7 @@ def _resolve(manifest):
             "environments": environments,
             "service_accounts": service_accounts,
             "items": {key: items[key] for key in ITEM_KEYS},
-            "item_categories": {key: onepassword.get("item_categories", {}).get(key, CATEGORIES[key])
+            "item_categories": {key: onepassword.get("item_categories", {}).get(key, _kind(key)[0].category)
                                 for key in ITEM_KEYS},
         },
         "github_apps": apps,
@@ -305,33 +360,17 @@ def check_names(resolved):
         if not parts or len(parts) != 2 or parts[0] != f"{code} CI":
             violations.append(f"onepassword.environments.{role}: {name!r} is a machine name: "
                               f"write it '{code} CI - <Role>' with an ASCII hyphen only")
+    names = _Names(code, resolved["github_apps"], onepassword["service_accounts"])
     for key in ITEM_KEYS:
-        title = items[key]
-        field = f"onepassword.items.{key}"
-        if key in MACHINE_ITEMS:
-            parts = _split(title, HYPHEN)
-            if not parts or len(parts) != 3 or parts[1] != code:
-                violations.append(f"{field}: {title!r} is a machine credential: "
-                                  f"write it '<Service> - {code} - <Purpose>' with ASCII hyphens only")
-        elif key in PASSPHRASE_ITEMS:
-            parts = _split(title, EM_DASH)
-            if not parts or len(parts) != 3 or parts[1] != code:
-                violations.append(f"{field}: {title!r} is a human, recovery or passphrase title: "
-                                  f"write it '<Subject> {EM_DASH} {code} {EM_DASH} <Purpose>' with em dashes only")
-        elif key in SERVICE_ACCOUNT_ITEMS:
-            expected = f"Service Account Auth Token: {onepassword['service_accounts'][SERVICE_ACCOUNT_ITEMS[key]]}"
-            if title != expected:
-                violations.append(f"{field}: {title!r} must be 1Password's own title, {expected!r}")
-        else:
-            expected = f"GitHub App {EN_DASH} {resolved['github_apps'][APP_ITEMS[key]]}"
-            parts = _split(title, EN_DASH)
-            if title != expected or not parts or len(parts) != 2:
-                violations.append(f"{field}: {title!r} must be the SECURE_NOTE title {expected!r}, "
-                                  "with one en dash and no other dash")
+        kind, argument = _kind(key)
+        problem = kind.rule(items[key], names, argument)
+        if problem:
+            violations.append(f"onepassword.items.{key}: {items[key]!r} {problem}")
     for key in ITEM_KEYS:
+        kind, _ = _kind(key)
         category = onepassword["item_categories"][key]
-        if category != CATEGORIES[key]:
-            violations.append(f"onepassword.item_categories.{key}: {category!r} must be {CATEGORIES[key]}")
+        if category != kind.category:
+            violations.append(f"onepassword.item_categories.{key}: {category!r} must be {kind.category}")
     return violations
 
 
@@ -348,6 +387,19 @@ def _read(path):
         raise ManifestError(f"Can't read the client manifest {path}: {error.strerror}")
     except ValueError as error:
         raise ManifestError(f"The client manifest {path} is not valid JSON: {error}")
+
+
+def environment(resolved, role):
+    """The role's 1Password Environment."""
+    return resolved["onepassword"]["environments"][role]
+
+
+def service_account(resolved, role):
+    return resolved["onepassword"]["service_accounts"][role]
+
+
+def app_name(resolved, role):
+    return resolved["github_apps"][role]
 
 
 def repository(resolved):
