@@ -28,19 +28,21 @@ MAIN = "1" * 40
 BILLING_EMAIL = "billing@example.com"
 WEBSITE_ROOT = "stacks/website/example.com"
 ORGANIZATION_ROOT = "stacks/github/organization"
-VARIABLES = {
+# The bootstrap sets every variable and the token on the tofu-plan and tofu-apply environments, none on the
+# repository.
+VARIABLES = {}
+SHARED = {
     "OPENTOFU_CREDENTIAL_SOURCE": "onepassword-service-account",
     "R2_STATE_ENDPOINT": "https://fixture-account.r2.cloudflarestorage.com",
     "R2_STATE_REGION": "auto",
     "CLOUDFLARE_ACCOUNT_ID": ACCOUNT,
     "CLOUDFLARE_ZONE_ID": ZONE,
 }
-# The token and 1Password Environment are environment secrets and variables, as the bootstrap sets them.
 ENVIRONMENTS = {
-    "tofu-plan": {"vars": {"OP_ENVIRONMENT_ID": "fixture-plan-environment",
+    "tofu-plan": {"vars": {**SHARED, "OP_ENVIRONMENT_ID": "fixture-plan-environment",
                            "ORGANIZATION_BILLING_EMAIL": BILLING_EMAIL},
                   "secrets": {"OP_SERVICE_ACCOUNT_TOKEN": "fixture-plan-token"}},
-    "tofu-apply": {"vars": {"OP_ENVIRONMENT_ID": "fixture-deploy-environment",
+    "tofu-apply": {"vars": {**SHARED, "OP_ENVIRONMENT_ID": "fixture-deploy-environment",
                             "ORGANIZATION_BILLING_EMAIL": BILLING_EMAIL},
                    "secrets": {"OP_SERVICE_ACCOUNT_TOKEN": "fixture-deploy-token"}},
 }
