@@ -54,3 +54,9 @@ tofu.rc
 
 # Provider dependency locks belong in version control.
 !.terraform.lock.hcl
+
+# A shared module has no lock file: its callers pin the providers.
+modules/**/.terraform.lock.hcl
+
+# Agent worktrees
+.claude/worktrees/

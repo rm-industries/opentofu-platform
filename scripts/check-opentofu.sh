@@ -3,13 +3,24 @@ set -euo pipefail
 
 tofu fmt -check -recursive
 
-git ls-files -z -- 'stacks/*.tf' 'stacks/*.tf.json' 'stacks/*.tofu' 'stacks/*.tofu.json' |
+# Every tracked OpenTofu root: the shared modules here, and the stacks in a client repository.
+git ls-files -z -- 'modules/*.tf' 'modules/*.tofu' 'stacks/*.tf' 'stacks/*.tf.json' 'stacks/*.tofu' 'stacks/*.tofu.json' |
   while IFS= read -r -d '' file; do
     printf '%s\0' "${file%/*}"
   done |
   sort -zu |
-  while IFS= read -r -d '' stack; do
-    printf 'Validating %s\n' "$stack"
-    tofu -chdir="$stack" init -backend=false -input=false -lockfile=readonly -no-color
-    tofu -chdir="$stack" validate -no-color
+  while IFS= read -r -d '' root; do
+    printf 'Validating %s\n' "$root"
+    case "$root" in
+      # A module has no lock file: its callers pin the providers.
+      modules/*)
+        tofu -chdir="$root" init -backend=false -input=false -no-color
+        tofu -chdir="$root" validate -no-color
+        tofu -chdir="$root" test -no-color
+        ;;
+      *)
+        tofu -chdir="$root" init -backend=false -input=false -lockfile=readonly -no-color
+        tofu -chdir="$root" validate -no-color
+        ;;
+    esac
   done
