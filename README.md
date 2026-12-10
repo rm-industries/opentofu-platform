@@ -142,9 +142,35 @@ Each caller job grants exactly what the called jobs ask for. A job never gets mo
 - `.opentofu-version`, the OpenTofu version its stacks pin
 - `stacks/`, each stack with its `.terraform.lock.hcl`
 
-Every job runs only from `main`. The preview plans each eligible same-repository PR's test merge with the plan credentials, and reads the registry and client configuration from `main`. Fork PRs are never previewed.
+Every job runs only from `main`. The preview plans each eligible same-repository PR's test merge with the plan credentials, and reads the registry and client configuration from `main`.
+
+Fork PRs are never previewed or planned, because client repositories are public and a plan reads credentials. When a fork PR is opened, the preview workflow comments to say so, and reopening the PR updates that same comment rather than adding another. That job has no environment and no secrets, holds only `pull-requests: write`, and checks out nothing, so no PR code runs. A maintainer can push the change to a branch in the repository to get a preview.
+
+### Land the policy change first
+
+A PR preview runs the workflows, platform tag and client configuration from `main`, never the PR's. A PR that changes both of these groups would be judged by the policy it replaces, so its preview fails with "land the policy change first" and a comment naming both groups of changed paths:
+
+- **Behaviour inputs:** the OpenTofu caller workflows (any file under `.github/workflows/` whose `main` or PR version calls `rm-industries/opentofu-platform/.github/workflows/`, so including the pinned platform tag) and `opentofu-client.json`. Other workflows, such as a site build, don't count. Credential profiles aren't client files: they reach a client only through the pinned platform tag, so changing them means bumping that tag in a caller workflow.
+- **Stack configuration:** anything under `modules/`, or under the root of any stack that `main` registers or the PR's registry names, including a stack the PR adds, removes, or adds with an entry the preview rejects.
+
+Merge the behaviour change in its own PR, then update the configuration PR. A PR that changes only one group is previewed as usual. A change to `opentofu-stacks.json` alone is neither: new stacks follow the registry's own rules. When GitHub can't list every changed file, or a changed workflow can't be read, the preview fails rather than guess.
 
 The preview caller doesn't run on title or body edits. The delete and repository-risk opt-ins are reviews and comments, so no gate reads the PR's text, and an edit shouldn't re-run a credentialed plan. A PR retargeted to `main` is previewed on its next push or the next push to `main`. Merge approval holds until a matching preview exists.
+
+### Planning locally
+
+`scripts/local-plan.sh` plans one stack of a client checkout on your machine with the plan credentials, and prints only the sanitized result CI would show. Use it in place of reading 1Password env files: nothing is ever sourced as shell.
+
+```sh
+OPENTOFU_CLIENT_ROOT=/path/to/client /path/to/opentofu-platform/scripts/local-plan.sh <stack-id> <plan-environment-id>
+```
+
+- The plan 1Password Environment's ID comes from the second argument or `OP_ENVIRONMENT_ID`.
+- The plan's non-secret variables (`R2_STATE_ENDPOINT`, `TF_VAR_cloudflare_account_id`, `TF_VAR_cloudflare_zone_id` and `ORGANIZATION_BILLING_EMAIL`) come from your shell when exported. Any you don't export are read with `gh` from the client repository's `tofu-plan` GitHub environment (its `R2_STATE_ENDPOINT`, `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_ZONE_ID` and `ORGANIZATION_BILLING_EMAIL` variables). The repository is `OPENTOFU_CLIENT_REPOSITORY` (`owner/name`) or the one `gh repo view` finds in the checkout. If `gh` can't read them, the command stops and says which to export. `R2_STATE_REGION` defaults to `auto`.
+- Credentials load as in CI: `op run --environment` starts the platform's credential loader, which runs the private plan and the sanitized rendering. The saved plan, its JSON and the OpenTofu log stay in a private temporary directory that is removed on exit. A failed step names the step, never its output.
+- The Environment's values can't change what runs: the stack, its root and credential profile travel as arguments, and the inner stages run in a bash that ignores `BASH_ENV` and `SHELLOPTS`, with tracing off. The inner stages refuse to run unless the command itself started them.
+- If 1Password doesn't load the Environment within `LOCAL_PLAN_OP_TIMEOUT` seconds (default 45), the command stops with "1Password is locked or not signed in". Unlock the app or run `op signin`, check the Environment ID, and try again. A stopped `op` and everything under it gets SIGTERM, then SIGKILL after `LOCAL_PLAN_KILL_GRACE` seconds (default 5). Interrupting the command does the same and exits 130 (Ctrl-C) or 143 (SIGTERM).
+- Use a platform checkout at the tag the client pins, so the local policy matches CI's.
 
 ## Sample client
 

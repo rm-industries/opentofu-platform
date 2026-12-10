@@ -8,14 +8,23 @@ import sys
 import tempfile
 import unittest
 import zipfile
+from contextlib import contextmanager
 from unittest.mock import patch
 
 
 from registry_fixture import REPOSITORIES_STACK, WEBSITE_ENTRY, WEBSITE_STACK, ZONE_STACK, registered_stacks
+import deployment
 import merge_approval as approval
 from preview import compact
 from stacks import load_stacks
 from test_stack_preview import BASE, HEAD, MERGE, NEW_ENTRY, NEW_STACK, REPO, TREE, USER, PreviewHarness
+
+
+@contextmanager
+def patch_api(**kwargs):
+    """Stand in for `gh api`, for direct calls and for paginated lists alike."""
+    with patch.object(approval, "api", **kwargs) as fake, patch.object(deployment, "api", fake):
+        yield fake
 
 
 class MergeApprovalTest(unittest.TestCase):
@@ -46,7 +55,7 @@ class MergeApprovalTest(unittest.TestCase):
         }
         with patch.dict(os.environ, {"GITHUB_REPOSITORY_ID": "19", "GITHUB_SHA": after}), \
              patch.object(approval, "event", return_value={"before": base, "after": after, "ref": "refs/heads/main"}), \
-             patch.object(approval, "api", side_effect=lambda endpoint, *_: responses[endpoint.split("/", 2)[2]]):
+             patch_api(side_effect=lambda endpoint, *_: responses[endpoint.split("/", 2)[2]]):
             self.assertEqual(approval.merged_pull("repos/test", after), (pull, base, head, tree))
             responses[f"git/commits/{after}"]["parents"][1]["sha"] = "f" * 40
             with self.assertRaises(approval.Hold):
@@ -94,7 +103,7 @@ class MergeApprovalTest(unittest.TestCase):
         }
         with patch.dict(os.environ, {"GITHUB_REPOSITORY_ID": "19", "GITHUB_SERVER_URL": "https://github.com"}), \
              patch.object(approval, "existing_comment", return_value=comment), \
-             patch.object(approval, "api", side_effect=lambda endpoint, *_: responses[endpoint.removeprefix("repos/test/repo/")]), \
+             patch_api(side_effect=lambda endpoint, *_: responses[endpoint.removeprefix("repos/test/repo/")]), \
              patch.object(approval, "download", return_value=archive):
             self.assertEqual(approval.reviewed_preview("test/repo", {"number": 79}, base, head, tree, stack, digest, now),
                              (datetime.fromisoformat(published), item["preview_id"]))
@@ -124,17 +133,17 @@ class MergeApprovalTest(unittest.TestCase):
                 "merged_at": (published + timedelta(minutes=5)).isoformat()}
         submitted = (published + timedelta(minutes=2)).isoformat()
         review = {"state": "APPROVED", "commit_id": head, "submitted_at": submitted, "user": reviewer}
-        with patch.object(approval, "api", return_value=[[review]]), patch.object(approval, "eligible", return_value=True):
+        with patch_api(return_value=[[review]]), patch.object(approval, "eligible", return_value=True):
             self.assertIn("Eligible approval", approval.approved("test/repo", pull, head, published))
             with self.assertRaises(approval.Hold):
                 approval.approved("test/repo", pull, head, published + timedelta(minutes=3))
-        with patch.object(approval, "api", return_value=[[review], [{**review, "state": "DISMISSED"}]]), \
+        with patch_api(return_value=[[review], [{**review, "state": "DISMISSED"}]]), \
              patch.object(approval, "eligible", return_value=True):
             with self.assertRaises(approval.Hold):
                 approval.approved("test/repo", pull, head, published)
             pull["merged_by"] = author
             self.assertIn("merged their own PR", approval.approved("test/repo", pull, head, published))
-        with patch.object(approval, "api", return_value=[[review]]), patch.object(approval, "eligible", return_value=False):
+        with patch_api(return_value=[[review]]), patch.object(approval, "eligible", return_value=False):
             with self.assertRaises(approval.Hold):
                 approval.approved("test/repo", pull, head, published)
 
@@ -169,7 +178,7 @@ class MergeApprovalTest(unittest.TestCase):
                     return {"data": {"node": node}}
                 return [reviews if "/reviews?" in endpoint else comments]
 
-            with patch.object(approval, "api", side_effect=api), patch.object(approval, "eligible", return_value=allowed):
+            with patch_api(side_effect=api), patch.object(approval, "eligible", return_value=allowed):
                 return approval.approved("test/repo", pull, head, published, token)
 
         self.assertIn("review", check(reviews=[review]))
@@ -243,7 +252,7 @@ class NewStackAutoApplyTest(PreviewHarness):
              patch.object(approval, "datetime", wraps=datetime) as clock, \
              patch.object(approval, "merged_pull", return_value=(pull, BASE, HEAD, TREE)), \
              patch.object(approval, "existing_comment", return_value={"body": body, "updated_at": posted.isoformat()}), \
-             patch.object(approval, "api", side_effect=lambda endpoint, *_: responses[endpoint.removeprefix(f"repos/{REPO}/")]), \
+             patch_api(side_effect=lambda endpoint, *_: responses[endpoint.removeprefix(f"repos/{REPO}/")]), \
              patch.object(approval, "download", return_value=archive), \
              patch.object(approval, "eligible", return_value=True):
             clock.now.return_value = now
@@ -253,10 +262,10 @@ class NewStackAutoApplyTest(PreviewHarness):
                 self.assertIn("merged their own PR", approval.verify_approval(digest, "routine"))
             else:
                 # Without the exact opt-in line, the maintainer's own merge does not authorize it.
-                lookup = approval.pages
+                lookup = approval.paginated
                 no_opt_in = lambda endpoint, *args: [] if "/reviews?" in endpoint or "/comments?" in endpoint \
                     else lookup(endpoint, *args)
-                with patch.object(approval, "pages", side_effect=no_opt_in), \
+                with patch.object(approval, "paginated", side_effect=no_opt_in), \
                      self.assertRaisesRegex(approval.Hold, "explicitly authorizes"):
                     approval.verify_approval(digest, policy)
             with self.assertRaisesRegex(approval.Hold, "fresh plan differs"):
@@ -332,7 +341,7 @@ class PagesOffApprovalTest(PreviewHarness):
              patch.object(approval, "datetime", wraps=datetime) as clock, \
              patch.object(approval, "merged_pull", return_value=(pull, BASE, HEAD, TREE)), \
              patch.object(approval, "existing_comment", return_value={"body": body, "updated_at": posted.isoformat()}), \
-             patch.object(approval, "api", side_effect=api), \
+             patch_api(side_effect=api), \
              patch.object(approval, "download", return_value=archive), \
              patch.object(approval, "eligible", return_value=True):
             clock.now.return_value = now

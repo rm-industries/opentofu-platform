@@ -15,7 +15,10 @@ if not arguments or not arguments[0].startswith("-chdir="):
 stack = Path(arguments[0].split("=", 1)[1]).resolve()
 command = arguments[1]
 with open(os.path.join(os.environ["FAKE_LOGS"], "tofu.log"), "a") as log:
-    print(json.dumps({"stack": str(stack), "command": command}), file=log)
+    print(json.dumps({
+        "stack": str(stack), "command": command, "state_endpoint": os.environ.get("AWS_ENDPOINT_URL_S3"),
+        "zone_id": os.environ.get("TF_VAR_cloudflare_zone_id"),
+    }), file=log)
 if os.environ.get("AWS_ACCESS_KEY_ID") != "fixture-state-key" or not os.environ.get("TF_VAR_shared_state_passphrase"):
     sys.exit("fake tofu: the state credentials were not loaded")
 plans = json.loads(Path(os.environ["FAKE_TOFU_PLANS"]).read_text())

@@ -126,8 +126,11 @@ USER = {"login": "example-dev", "id": 501, "type": "User"}
 GIT = ["git", "-c", "user.name=Example Dev", "-c", "user.email=dev@example.com", "-c", "commit.gpgsign=false"]
 
 
-class SampleClientPreviewTest(SampleClientHarness):
-    """A same-repository PR changes the organization stack. Main's two stacks are previewed in one comment."""
+class SampleClientPullRequest(SampleClientHarness):
+    """A same-repository PR in a git copy of the sample client, previewed through the preview caller."""
+
+    # The files the sample PR edits, relative to the client. Each gets one appended comment line.
+    changes = (f"{ORGANIZATION_ROOT}/organization.tf",)
 
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -144,38 +147,56 @@ class SampleClientPreviewTest(SampleClientHarness):
         git("commit", "--quiet", "--message", "Main")
         self.base = git("rev-parse", "HEAD")
         git("switch", "--quiet", "--create", "change")
-        with (origin / ORGANIZATION_ROOT / "organization.tf").open("a") as config:
-            config.write("\n# The PR's change.\n")
+        for path in self.changes:
+            with (origin / path).open("a") as config:
+                config.write("\n# The PR's change.\n")
         git("commit", "--quiet", "--all", "--message", "Change")
         self.head = git("rev-parse", "HEAD")
+        # GitHub's PR file list, from the real diff.
+        self.files = [{"filename": name} for name in git("diff", "--name-only", self.base, self.head).splitlines()]
+        # GitHub's contents API for each changed workflow, at the base and the head.
+        self.contents = {
+            f"repos/{REPOSITORY}/contents/{file['filename']}?ref={ref}": {
+                "encoding": "base64",
+                "content": base64.b64encode(git("show", f"{ref}:{file['filename']}").encode()).decode(),
+            }
+            for file in self.files if file["filename"].startswith(".github/workflows/") for ref in (self.base, self.head)
+        }
         git("switch", "--quiet", "main")
         git("merge", "--quiet", "--no-ff", "--message", "Test merge", "change")
         self.merge, self.tree = git("rev-parse", "HEAD"), git("rev-parse", "HEAD^{tree}")
         self.origin = origin
 
-    def preview(self, head_repository_id=321):
-        harness = self.harness("pull_request_target", sha=self.base)
+    def preview(self, head_repository_id=321, action="opened", comments=()):
+        harness = self.last_harness = self.harness("pull_request_target", sha=self.base)
         if getattr(self, "website_plan", None):
             harness.plans[WEBSITE_ROOT] = self.website_plan
         harness.proposed = (self.origin, self.merge)
         pull = {
             "number": 12, "state": "open", "user": USER, "mergeable": True, "merge_commit_sha": self.merge,
+            "changed_files": len(self.files),
             "head": {"sha": self.head, "repo": {"id": head_repository_id}}, "base": {"ref": "main", "repo": {"id": 321}},
         }
-        (harness.root / "event.json").write_text(json.dumps({"pull_request": pull, "sender": USER}))
+        (harness.root / "event.json").write_text(json.dumps({"action": action, "pull_request": pull, "sender": USER}))
         registry = (CLIENT / "opentofu-stacks.json").read_bytes()
         harness.gh_responses = {
             f"repos/{REPOSITORY}/pulls/12": pull,
             f"repos/{REPOSITORY}/git/ref/heads/main": {"object": {"sha": self.base}},
             f"repos/{REPOSITORY}/collaborators/example-dev/permission": {"user": {"id": 501}, "permission": "write"},
-            f"repos/{REPOSITORY}/issues/12/comments": [[]],
+            f"repos/{REPOSITORY}/issues/12/comments": [list(comments)],
+            f"repos/{REPOSITORY}/pulls/12/files?per_page=100": [self.files],
             f"repos/{REPOSITORY}/git/commits/{self.merge}": {
                 "parents": [{"sha": self.base}, {"sha": self.head}], "tree": {"sha": self.tree}},
             f"repos/{REPOSITORY}/contents/opentofu-stacks.json?ref={self.merge}": {
                 "encoding": "base64", "content": base64.b64encode(registry).decode()},
+            **self.contents,
         }
         harness.call(CALLERS / "opentofu-preview.yml", "preview")
         return harness
+
+
+class SampleClientPreviewTest(SampleClientPullRequest):
+    """A same-repository PR changes the organization stack. Main's two stacks are previewed in one comment."""
 
     def test_the_pr_preview_renders_each_stack_and_its_policy_into_one_comment(self):
         harness = self.preview()
@@ -220,10 +241,72 @@ class SampleClientPreviewTest(SampleClientHarness):
         self.assertIn(HOSTING_APPLY_BLOCK, website)
         self.assertNotIn(HOSTING_APPLY_BLOCK, body[:body.index("#### example-website")])
 
-    def test_a_fork_pr_is_not_previewed(self):
+    def test_a_fork_pr_gets_no_preview_or_plan_and_a_comment_says_why(self):
         harness = self.preview(head_repository_id=999)
         self.assertIn(("opentofu-preview.yml", "preview", "skipped", None), harness.jobs)
-        self.assertEqual((harness.log("gh"), harness.log("op"), harness.log("tofu")), ([], [], []))
+        self.assertEqual((harness.log("op"), harness.log("tofu")), ([], []))
+        self.assertEqual([checkout for checkout in harness.checkouts if checkout[1] not in (None, PLATFORM_SHA)], [])
+        writes = harness.log("gh")
+        self.assertEqual([write[:3] for write in writes],
+                         [[f"repos/{REPOSITORY}/issues/12/comments", "--method", "POST"]])
+        body = writes[0][4].split("=", 1)[1]
+        self.assertIn("fork", body)
+        self.assertIn("No OpenTofu preview or plan runs for pull requests from forks", body)
+        notice = [job for job in harness.jobs if job[:2] == ("opentofu-preview.yml", "fork-notice")]
+        self.assertEqual(notice, [("opentofu-preview.yml", "fork-notice", None, {})])
+
+    def test_a_reopened_fork_pr_updates_the_existing_notice_instead_of_posting_another(self):
+        notice = self.preview(head_repository_id=999).log("gh")[0][4].split("=", 1)[1]
+        self.assertTrue(notice.startswith("<!-- opentofu-fork-notice -->\n"))
+        bot = {"login": "github-actions[bot]", "id": 41898282, "type": "Bot"}
+        comments = [
+            # Someone quoting the marker is not the notice.
+            {"id": 7, "user": USER, "body": notice},
+            {"id": 8, "user": bot, "body": notice},
+        ]
+        writes = self.preview(head_repository_id=999, action="reopened", comments=comments).log("gh")
+        self.assertEqual([write[:3] for write in writes],
+                         [[f"repos/{REPOSITORY}/issues/comments/8", "--method", "PATCH"]])
+        self.assertEqual(writes[0][4].split("=", 1)[1], notice)
+
+    def test_a_reopened_fork_pr_without_a_notice_gets_one(self):
+        writes = self.preview(head_repository_id=999, action="reopened").log("gh")
+        self.assertEqual([write[:3] for write in writes],
+                         [[f"repos/{REPOSITORY}/issues/12/comments", "--method", "POST"]])
+
+    def test_a_fork_pr_is_noted_once_not_on_every_push(self):
+        harness = self.preview(head_repository_id=999, action="synchronize")
+        self.assertEqual(harness.log("gh"), [])
+        self.assertIn(("opentofu-preview.yml", "fork-notice", "skipped", None), harness.jobs)
+
+    def test_a_same_repository_pr_gets_no_fork_notice(self):
+        harness = self.preview()
+        self.assertIn(("opentofu-preview.yml", "fork-notice", "skipped", None), harness.jobs)
+
+
+class SampleClientPolicyFirstTest(SampleClientPullRequest):
+    """The PR changes the preview caller, a behaviour input, and the organization stack's configuration together."""
+
+    changes = (".github/workflows/opentofu-preview.yml", f"{ORGANIZATION_ROOT}/organization.tf")
+
+    def test_the_preview_fails_without_planning_and_says_to_land_the_policy_change_first(self):
+        with self.assertRaisesRegex(WorkflowError, "land the policy change first"):
+            self.preview()
+
+    def test_the_comment_names_both_groups_of_changed_paths(self):
+        try:
+            self.preview()
+        except WorkflowError:
+            pass
+        harness = self.last_harness
+        self.assertEqual(harness.log("op"), [])
+        self.assertEqual(harness.log("tofu"), [])
+        writes = harness.log("gh")
+        self.assertEqual(len(writes), 1)
+        body = writes[0][4].split("=", 1)[1]
+        self.assertIn("land the policy change first", body)
+        self.assertIn("`.github/workflows/opentofu-preview.yml`", body)
+        self.assertIn(f"`{ORGANIZATION_ROOT}/organization.tf`", body)
 
 
 class SampleClientStackTest(unittest.TestCase):

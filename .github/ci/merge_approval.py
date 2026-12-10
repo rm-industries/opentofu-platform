@@ -11,7 +11,7 @@ import subprocess
 import sys
 import zipfile
 
-from deployment import download, sha256
+from deployment import download, paginated, sha256
 from preview import (
     DIGEST, SHA, PreviewError, api, delete_opt_in, eligible, event, existing_comment, output, parse_evidence,
     preview_header, preview_section, repository_risk_opt_in, retained, stack_preview_id, timestamp,
@@ -26,10 +26,6 @@ class Hold(Exception):
     """The stack needs manual approval of the saved plan."""
 
 
-def pages(endpoint, key=None):
-    return [item for page in api(endpoint, "--paginate", "--slurp") for item in (page[key] if key else page)]
-
-
 def merged_pull(repo, after):
     push = event()
     before = push["before"]
@@ -40,7 +36,7 @@ def merged_pull(repo, after):
         raise Hold("The main push does not identify a normal merge transition.")
     candidates = []
     repo_id = int(os.environ["GITHUB_REPOSITORY_ID"])
-    for item in pages(f"{repo}/commits/{after}/pulls?per_page=100"):
+    for item in paginated(f"{repo}/commits/{after}/pulls?per_page=100"):
         pull = api(f"{repo}/pulls/{int(item['number'])}")
         if (
             pull["merged"] is True and pull["merge_commit_sha"] == after
@@ -105,7 +101,7 @@ def reviewed_preview(repo, pull, base, head, tree, stack, digest, now, delete=Fa
         raise Hold("The preview workflow run or publication time could not be verified.")
 
     name = f"preview-{number}-{attempt}-{stack_id}"
-    artifacts = pages(f"{root}/runs/{run_id}/artifacts?name={name}&per_page=100", "artifacts")
+    artifacts = paginated(f"{root}/runs/{run_id}/artifacts?name={name}&per_page=100", "artifacts")
     if len(artifacts) != 1:
         raise Hold("The exact preview artifact is missing or ambiguous.")
     artifact = artifacts[0]
@@ -161,7 +157,7 @@ def approved(repo, pull, head, published, opt_in=None):
     if opt_in is None and pull["user"]["id"] == pull["merged_by"]["id"] and eligible(repo, pull["merged_by"]):
         return "Authorized maintainer merged their own PR."
     latest = {}
-    for review in pages(f"repos/{repo}/pulls/{int(pull['number'])}/reviews?per_page=100"):
+    for review in paginated(f"repos/{repo}/pulls/{int(pull['number'])}/reviews?per_page=100"):
         if review["state"] in {"APPROVED", "CHANGES_REQUESTED", "DISMISSED"}:
             # REST returns reviews in chronological order. A dismissal removes the earlier approval.
             latest[review["user"]["id"]] = review
@@ -181,7 +177,7 @@ def approved(repo, pull, head, published, opt_in=None):
             comment["user"]["id"] == pull["user"]["id"] and (comment["body"] or "").strip() == opt_in
             and published < timestamp(comment["created_at"]) == timestamp(comment["updated_at"]) < merged
             and eligible(repo, comment["user"]) and unedited_node(comment, "IssueComment")
-            for comment in pages(f"repos/{repo}/issues/{int(pull['number'])}/comments?per_page=100")
+            for comment in paginated(f"repos/{repo}/issues/{int(pull['number'])}/comments?per_page=100")
         ):
             return f"Eligible author comment explicitly authorizes the matching {operation}."
         raise Hold(f"No current eligible approving review or author comment explicitly authorizes these {operation}.")

@@ -4,6 +4,7 @@ GitHub Actions can't run here, so the harness emulates what the platform's workf
 
 - A call is checked against the called workflow's `on.workflow_call`: every input and secret must be declared,
   required ones must be given, and the caller must grant every permission the called jobs ask for.
+- `github.event` is the event payload the test writes to `event.json`, as in GitHub's `github` context.
 - Jobs run in `needs` order with GitHub's default skip rule, matrices expand, and nested calls recurse.
 - `run:` steps run for real, with the step's shell, env, outputs, GITHUB_ENV and step summary.
 - A job's secrets are the ones passed to the call, except that an environment secret of the same name wins in a
@@ -230,6 +231,10 @@ class Harness:
         test.addCleanup(self.server.server_close)
         test.addCleanup(self.server.shutdown)
 
+    def github_context(self):
+        event = self.root / "event.json"
+        return {**self.github, "event": json.loads(event.read_text()) if event.exists() else {}}
+
     def log(self, name):
         path = self.root / f"{name}.log"
         return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
@@ -243,7 +248,8 @@ class Harness:
                              job["uses"])
         if not match or match[2] != self.tag:
             raise WorkflowError(f"The caller must call the platform at {self.tag}: {job['uses']}")
-        context = {"inputs": inputs or {}, "secrets": secrets or {}, "github": self.github, "vars": self.variables}
+        context = {"inputs": inputs or {}, "secrets": secrets or {}, "github": self.github_context(),
+                   "vars": self.variables}
         return self.workflow(match[1], job, context)
 
     def required_permissions(self, name):
@@ -299,7 +305,7 @@ class Harness:
         return results
 
     def job(self, name, document, job_id, job, inputs, secrets, visible):
-        context = {"inputs": inputs, "secrets": secrets, "github": self.github, "vars": self.variables,
+        context = {"inputs": inputs, "secrets": secrets, "github": self.github_context(), "vars": self.variables,
                    "needs": visible}
         explicit = "if" in job and re.search(r"\b(always|cancelled|failure|success)\(", str(job["if"]))
         if (

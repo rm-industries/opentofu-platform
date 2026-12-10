@@ -10,7 +10,7 @@ from unittest.mock import patch
 from registry_fixture import REPOSITORIES_STACK, registered_stacks
 from deployment import DeploymentError, check_policy
 from plan_policy import rollout_policy
-from post_merge_plan import write_artifact
+from post_merge_plan import SAVE, classify
 from plan_fingerprint import fingerprint
 from plan_rendering import PreviewError
 
@@ -402,7 +402,7 @@ class GithubReviewedApplyTest(unittest.TestCase):
                     "TF_VAR_shared_state_passphrase": "fixture-passphrase",
                 }
                 with patch.dict("os.environ", env), redirect_stdout(io.StringIO()) as summary:
-                    write_artifact(private, artifact, "saved plan")
+                    classify(private, SAVE, artifact)
                 self.assertEqual((artifact / "plan.tfplan").exists(), policy != "blocked")
                 self.assertEqual(json.loads((artifact / "provenance.json").read_text())["policy"], policy)
                 self.assertIn(message, summary.getvalue())
