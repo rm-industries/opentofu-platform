@@ -1,0 +1,508 @@
+{
+  "configuration": {
+    "root_module": {
+      "module_calls": {
+        "example_repository": {
+          "expressions": {
+            "repository": {
+              "constant_value": {
+                "allow_auto_merge": false,
+                "allow_merge_commit": false,
+                "allow_rebase_merge": false,
+                "allow_squash_merge": true,
+                "allow_update_branch": false,
+                "delete_branch_on_merge": true,
+                "description": "An example public repository",
+                "has_discussions": false,
+                "has_downloads": false,
+                "has_issues": true,
+                "has_projects": false,
+                "has_wiki": false,
+                "is_template": false,
+                "merge_commit_message": "PR_TITLE",
+                "merge_commit_title": "MERGE_MESSAGE",
+                "name": "example-repository",
+                "squash_merge_commit_message": "COMMIT_MESSAGES",
+                "squash_merge_commit_title": "COMMIT_OR_PR_TITLE",
+                "topics": [
+                  "github-actions",
+                  "opentofu"
+                ],
+                "visibility": "public"
+              }
+            }
+          },
+          "module": {
+            "resources": [
+              {
+                "address": "github_actions_variable.gitlab_repository_url",
+                "count_expression": {
+                  "references": [
+                    "gitlab_project.backup"
+                  ]
+                },
+                "expressions": {
+                  "repository": {
+                    "references": [
+                      "github_repository.this.name",
+                      "github_repository.this"
+                    ]
+                  },
+                  "value": {
+                    "references": [
+                      "var.gitlab_backup.sync_enabled",
+                      "var.gitlab_backup",
+                      "gitlab_project.backup[0].http_url_to_repo",
+                      "gitlab_project.backup[0]",
+                      "gitlab_project.backup"
+                    ]
+                  },
+                  "variable_name": {
+                    "constant_value": "GITLAB_REPOSITORY_URL"
+                  }
+                },
+                "mode": "managed",
+                "name": "gitlab_repository_url",
+                "provider_config_key": "github",
+                "schema_version": 1,
+                "type": "github_actions_variable"
+              },
+              {
+                "address": "github_repository.this",
+                "expressions": {
+                  "allow_auto_merge": {
+                    "references": [
+                      "var.repository.allow_auto_merge",
+                      "var.repository"
+                    ]
+                  },
+                  "allow_merge_commit": {
+                    "references": [
+                      "var.repository.allow_merge_commit",
+                      "var.repository"
+                    ]
+                  },
+                  "allow_rebase_merge": {
+                    "references": [
+                      "var.repository.allow_rebase_merge",
+                      "var.repository"
+                    ]
+                  },
+                  "allow_squash_merge": {
+                    "references": [
+                      "var.repository.allow_squash_merge",
+                      "var.repository"
+                    ]
+                  },
+                  "allow_update_branch": {
+                    "references": [
+                      "var.repository.allow_update_branch",
+                      "var.repository"
+                    ]
+                  },
+                  "delete_branch_on_merge": {
+                    "references": [
+                      "var.repository.delete_branch_on_merge",
+                      "var.repository"
+                    ]
+                  },
+                  "description": {
+                    "references": [
+                      "var.repository.description",
+                      "var.repository"
+                    ]
+                  },
+                  "has_discussions": {
+                    "references": [
+                      "var.repository.has_discussions",
+                      "var.repository"
+                    ]
+                  },
+                  "has_downloads": {
+                    "references": [
+                      "var.repository.has_downloads",
+                      "var.repository"
+                    ]
+                  },
+                  "has_issues": {
+                    "references": [
+                      "var.repository.has_issues",
+                      "var.repository"
+                    ]
+                  },
+                  "has_projects": {
+                    "references": [
+                      "var.repository.has_projects",
+                      "var.repository"
+                    ]
+                  },
+                  "has_wiki": {
+                    "references": [
+                      "var.repository.has_wiki",
+                      "var.repository"
+                    ]
+                  },
+                  "homepage_url": {
+                    "references": [
+                      "var.repository.homepage_url",
+                      "var.repository"
+                    ]
+                  },
+                  "is_template": {
+                    "references": [
+                      "var.repository.is_template",
+                      "var.repository"
+                    ]
+                  },
+                  "merge_commit_message": {
+                    "references": [
+                      "var.repository.merge_commit_message",
+                      "var.repository"
+                    ]
+                  },
+                  "merge_commit_title": {
+                    "references": [
+                      "var.repository.merge_commit_title",
+                      "var.repository"
+                    ]
+                  },
+                  "name": {
+                    "references": [
+                      "var.repository.name",
+                      "var.repository"
+                    ]
+                  },
+                  "squash_merge_commit_message": {
+                    "references": [
+                      "var.repository.squash_merge_commit_message",
+                      "var.repository"
+                    ]
+                  },
+                  "squash_merge_commit_title": {
+                    "references": [
+                      "var.repository.squash_merge_commit_title",
+                      "var.repository"
+                    ]
+                  },
+                  "topics": {
+                    "references": [
+                      "var.repository.topics",
+                      "var.repository"
+                    ]
+                  },
+                  "visibility": {
+                    "references": [
+                      "var.repository.visibility",
+                      "var.repository"
+                    ]
+                  }
+                },
+                "mode": "managed",
+                "name": "this",
+                "provider_config_key": "github",
+                "schema_version": 1,
+                "type": "github_repository"
+              },
+              {
+                "address": "github_repository_ruleset.default_branch",
+                "count_expression": {
+                  "references": [
+                    "var.default_branch_protection"
+                  ]
+                },
+                "expressions": {
+                  "conditions": [
+                    {
+                      "ref_name": [
+                        {
+                          "exclude": {
+                            "constant_value": []
+                          },
+                          "include": {
+                            "constant_value": [
+                              "~DEFAULT_BRANCH"
+                            ]
+                          }
+                        }
+                      ]
+                    }
+                  ],
+                  "enforcement": {
+                    "constant_value": "active"
+                  },
+                  "name": {
+                    "constant_value": "Default branch protection"
+                  },
+                  "repository": {
+                    "references": [
+                      "github_repository.this.name",
+                      "github_repository.this"
+                    ]
+                  },
+                  "rules": [
+                    {
+                      "deletion": {
+                        "constant_value": true
+                      },
+                      "non_fast_forward": {
+                        "constant_value": true
+                      },
+                      "pull_request": [
+                        {
+                          "allowed_merge_methods": {
+                            "constant_value": [
+                              "merge",
+                              "squash",
+                              "rebase"
+                            ]
+                          },
+                          "required_approving_review_count": {
+                            "constant_value": 0
+                          }
+                        }
+                      ]
+                    }
+                  ],
+                  "target": {
+                    "constant_value": "branch"
+                  }
+                },
+                "mode": "managed",
+                "name": "default_branch",
+                "provider_config_key": "github",
+                "schema_version": 1,
+                "type": "github_repository_ruleset"
+              },
+              {
+                "address": "gitlab_project.backup",
+                "count_expression": {
+                  "references": [
+                    "var.gitlab_backup"
+                  ]
+                },
+                "expressions": {
+                  "name": {
+                    "references": [
+                      "var.gitlab_backup.name",
+                      "var.gitlab_backup",
+                      "var.repository.name",
+                      "var.repository"
+                    ]
+                  },
+                  "namespace_id": {
+                    "references": [
+                      "var.gitlab_backup.namespace_id",
+                      "var.gitlab_backup"
+                    ]
+                  },
+                  "path": {
+                    "references": [
+                      "var.gitlab_backup.path",
+                      "var.gitlab_backup",
+                      "var.gitlab_backup.name",
+                      "var.gitlab_backup",
+                      "var.repository.name",
+                      "var.repository"
+                    ]
+                  },
+                  "visibility_level": {
+                    "constant_value": "private"
+                  }
+                },
+                "mode": "managed",
+                "name": "backup",
+                "provider_config_key": "gitlab",
+                "schema_version": 0,
+                "type": "gitlab_project"
+              }
+            ],
+            "variables": {
+              "default_branch_protection": {
+                "default": null,
+                "description": "Opt in to default-branch protection and optionally require named GitHub Actions checks.",
+                "type": [
+                  "object",
+                  {
+                    "github_actions_checks": [
+                      "set",
+                      "string"
+                    ],
+                    "require_up_to_date": "bool"
+                  },
+                  [
+                    "github_actions_checks",
+                    "require_up_to_date"
+                  ]
+                ]
+              },
+              "gitlab_backup": {
+                "default": null,
+                "description": "Private GitLab backup project. Set sync_enabled to false to keep the project and stop syncing.",
+                "type": [
+                  "object",
+                  {
+                    "name": "string",
+                    "namespace_id": "number",
+                    "path": "string",
+                    "sync_enabled": "bool"
+                  },
+                  [
+                    "name",
+                    "path",
+                    "sync_enabled"
+                  ]
+                ]
+              },
+              "repository": {
+                "description": "GitHub settings for a single repository.",
+                "required": true,
+                "type": [
+                  "object",
+                  {
+                    "allow_auto_merge": "bool",
+                    "allow_merge_commit": "bool",
+                    "allow_rebase_merge": "bool",
+                    "allow_squash_merge": "bool",
+                    "allow_update_branch": "bool",
+                    "delete_branch_on_merge": "bool",
+                    "description": "string",
+                    "has_discussions": "bool",
+                    "has_downloads": "bool",
+                    "has_issues": "bool",
+                    "has_projects": "bool",
+                    "has_wiki": "bool",
+                    "homepage_url": "string",
+                    "is_template": "bool",
+                    "merge_commit_message": "string",
+                    "merge_commit_title": "string",
+                    "name": "string",
+                    "squash_merge_commit_message": "string",
+                    "squash_merge_commit_title": "string",
+                    "topics": [
+                      "set",
+                      "string"
+                    ],
+                    "visibility": "string"
+                  },
+                  [
+                    "allow_auto_merge",
+                    "allow_merge_commit",
+                    "allow_rebase_merge",
+                    "allow_squash_merge",
+                    "allow_update_branch",
+                    "delete_branch_on_merge",
+                    "description",
+                    "has_discussions",
+                    "has_downloads",
+                    "has_issues",
+                    "has_projects",
+                    "has_wiki",
+                    "homepage_url",
+                    "is_template",
+                    "merge_commit_message",
+                    "merge_commit_title",
+                    "squash_merge_commit_message",
+                    "squash_merge_commit_title",
+                    "topics"
+                  ]
+                ]
+              }
+            }
+          },
+          "source": "../modules/github-repository"
+        }
+      }
+    }
+  },
+  "errored": false,
+  "format_version": "1.2",
+  "resource_changes": [
+    {
+      "address": "module.example_repository.github_repository.this",
+      "change": {
+        "actions": [
+          "create"
+        ],
+        "after": {
+          "allow_auto_merge": false,
+          "allow_merge_commit": false,
+          "allow_rebase_merge": false,
+          "allow_squash_merge": true,
+          "allow_update_branch": false,
+          "archive_on_destroy": null,
+          "archived": false,
+          "auto_init": null,
+          "delete_branch_on_merge": true,
+          "description": "An example public repository",
+          "gitignore_template": null,
+          "has_discussions": false,
+          "has_downloads": false,
+          "has_issues": true,
+          "has_projects": false,
+          "has_wiki": false,
+          "homepage_url": null,
+          "ignore_vulnerability_alerts_during_read": false,
+          "is_template": false,
+          "license_template": null,
+          "merge_commit_message": "PR_TITLE",
+          "merge_commit_title": "MERGE_MESSAGE",
+          "name": "example-repository",
+          "pages": [],
+          "squash_merge_commit_message": "COMMIT_MESSAGES",
+          "squash_merge_commit_title": "COMMIT_OR_PR_TITLE",
+          "template": [],
+          "topics": [
+            "github-actions",
+            "opentofu"
+          ],
+          "visibility": "public"
+        },
+        "after_sensitive": {
+          "pages": [],
+          "security_and_analysis": [],
+          "template": [],
+          "topics": [
+            false,
+            false
+          ]
+        },
+        "after_unknown": {
+          "allow_forking": true,
+          "default_branch": true,
+          "etag": true,
+          "fork": true,
+          "full_name": true,
+          "git_clone_url": true,
+          "html_url": true,
+          "http_clone_url": true,
+          "id": true,
+          "node_id": true,
+          "pages": [],
+          "primary_language": true,
+          "private": true,
+          "repo_id": true,
+          "security_and_analysis": true,
+          "source_owner": true,
+          "source_repo": true,
+          "ssh_clone_url": true,
+          "svn_url": true,
+          "template": [],
+          "topics": [
+            false,
+            false
+          ],
+          "vulnerability_alerts": true,
+          "web_commit_signoff_required": true
+        },
+        "before": null,
+        "before_sensitive": false
+      },
+      "mode": "managed",
+      "module_address": "module.example_repository",
+      "name": "this",
+      "provider_name": "registry.opentofu.org/integrations/github",
+      "type": "github_repository"
+    }
+  ],
+  "terraform_version": "1.13.11"
+}

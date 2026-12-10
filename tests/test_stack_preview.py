@@ -1,0 +1,577 @@
+import base64
+from datetime import datetime, timedelta, timezone
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+
+from registry_fixture import REGISTRY, REPOSITORIES_STACK, ZONE_STACK, repository_copy
+
+
+REPO = "example-org/infrastructure"
+BASE, HEAD, MERGE, TREE = (character * 40 for character in "abcd")
+USER = {"type": "User", "login": "maintainer", "id": 123}
+BOT = {"type": "Bot", "login": "github-actions[bot]", "id": 41898282}
+PULL = {
+    "number": 12, "state": "open", "mergeable": True, "merge_commit_sha": MERGE, "user": USER,
+    "head": {"sha": HEAD, "repo": {"id": 321}}, "base": {"ref": "main", "repo": {"id": 321}},
+}
+
+
+class PreviewHarness(unittest.TestCase):
+    registry = REGISTRY
+    # The registry in the PR's test merge. None means the PR leaves main's registry unchanged.
+    proposed = None
+
+    def setUp(self):
+        self.script = repository_copy(self, self.registry) / ".github/ci/preview.py"
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        gh = self.folder / "gh"
+        gh.write_text("#!" + sys.executable + """
+import base64, json, os, sys
+from pathlib import Path
+endpoint = sys.argv[2]
+if '--method' in sys.argv:
+    Path('request').write_text(json.dumps(sys.argv[2:]))
+    print('{}')
+elif endpoint.endswith('/comments'):
+    print(Path('comments').read_text())
+elif '/contents/opentofu-stacks.json?ref=' in endpoint:
+    ref = endpoint.rsplit('=', 1)[1]
+    registry = os.environ['TEST_PR_REGISTRY'] if ref == os.environ['PREVIEW_MERGE'] else os.environ['TEST_HEAD_REGISTRY']
+    if registry == 'missing':
+        sys.exit(1)
+    print(json.dumps({'encoding': 'base64', 'content': base64.b64encode(registry.encode()).decode()}))
+elif endpoint.endswith('/permission'):
+    print(os.environ['TEST_PERMISSION'])
+elif endpoint.endswith('/git/ref/heads/main'):
+    print(os.environ['TEST_BASE'])
+elif endpoint.endswith('/artifacts?per_page=100'):
+    print(os.environ['TEST_ARTIFACTS'])
+elif '/actions/runs/' in endpoint:
+    print('{"run_attempt":1,"conclusion":"success"}')
+elif '/git/commits/' in endpoint:
+    print(os.environ['TEST_MERGE'])
+else:
+    print(os.environ['TEST_PULL'])
+""")
+        gh.chmod(0o700)
+        (self.folder / "event").write_text(json.dumps({"pull_request": PULL, "sender": USER}))
+        (self.folder / "comments").write_text("[[]]")
+
+    def run_script(self, *args, artifact_expires=None, **overrides):
+        expires = artifact_expires or datetime.now(timezone.utc) + timedelta(hours=2)
+        artifacts = [{
+            "name": f"preview-12-1-{stack}", "expired": False, "expires_at": expires.isoformat(),
+        } for stack in {**(self.proposed or {}), **self.registry}]
+        return subprocess.run(
+            [sys.executable, self.script, *args], cwd=self.folder, capture_output=True, text=True,
+            env={
+                **os.environ,
+                "PATH": f"{self.folder}{os.pathsep}{os.environ['PATH']}",
+                "GITHUB_EVENT_PATH": "event",
+                "GITHUB_EVENT_NAME": "pull_request_target",
+                "GITHUB_OUTPUT": "output",
+                "GITHUB_REPOSITORY": REPO,
+                "GITHUB_REPOSITORY_ID": "321",
+                "GITHUB_SERVER_URL": "https://github.com",
+                "GITHUB_REF": "refs/heads/main",
+                "GITHUB_SHA": BASE,
+                "GITHUB_RUN_ID": "25",
+                "GITHUB_RUN_ATTEMPT": "1",
+                "PR_NUMBER": "12",
+                "PREVIEW_HEAD": HEAD,
+                "PREVIEW_BASE": BASE,
+                "PREVIEW_MERGE": MERGE,
+                "TEST_ARTIFACTS": json.dumps([{"artifacts": artifacts}]),
+                "TEST_PULL": json.dumps(PULL),
+                "TEST_BASE": json.dumps({"object": {"sha": BASE}}),
+                "TEST_PERMISSION": json.dumps({"permission": "write", "user": USER}),
+                "TEST_PR_REGISTRY": json.dumps(self.registry if self.proposed is None else self.proposed),
+                "TEST_HEAD_REGISTRY": json.dumps({}),
+                "TEST_MERGE": json.dumps({"parents": [{"sha": BASE}, {"sha": HEAD}], "tree": {"sha": TREE}}),
+                **overrides,
+            },
+        )
+
+    def outputs(self):
+        return dict(line.split("=", 1) for line in (self.folder / "output").read_text().splitlines())
+
+    def matrix(self):
+        return {entry["id"]: entry for entry in json.loads(self.outputs()["matrix"])["include"]}
+
+    def published_body(self):
+        return json.loads((self.folder / "request").read_text())[-1][len("body="):]
+
+    def write_artifact(self, result, name=f"preview-12-1-{ZONE_STACK}"):
+        artifact = self.folder / "artifacts" / name if name else self.folder / "artifacts"
+        artifact.mkdir(parents=True, exist_ok=True)
+        (artifact / "preview.json").write_text(json.dumps(result))
+
+
+class StackPreviewTests(PreviewHarness):
+    def test_credentialed_matrix_requires_the_live_same_repo_revision_and_writer(self):
+        output = self.folder / "output"
+        for overrides in (
+            {"TEST_PERMISSION": json.dumps({"permission": "read", "user": USER})},
+            {"TEST_BASE": json.dumps({"object": {"sha": "e" * 40}})},
+            {"TEST_PULL": json.dumps({**PULL, "head": {**PULL["head"], "sha": "e" * 40}})},
+            {"TEST_PULL": json.dumps({**PULL, "head": {**PULL["head"], "repo": {"id": 999}}})},
+        ):
+            with self.subTest(overrides=overrides):
+                checked = self.run_script("select", **overrides)
+                self.assertEqual(checked.returncode, 0, checked.stderr)
+                self.assertFalse(output.exists())
+        checked = self.run_script("select")
+        self.assertEqual(checked.returncode, 0, checked.stderr)
+        self.assertEqual(output.read_text().splitlines()[:3], [f"head={HEAD}", f"base={BASE}", f"merge={MERGE}"])
+
+    def test_bot_updates_one_comment_deduplicates_and_expires_it_on_main_advance(self):
+        request = self.folder / "request"
+        for stack_id in self.registry:
+            self.write_artifact({
+                "tree": TREE, "status": "no-changes", "fingerprint": "e" * 64,
+                "summary": f"No changes for {stack_id}.",
+            }, f"preview-12-1-{stack_id}")
+        comments = self.folder / "comments"
+        comments.write_text(json.dumps([[{
+            "body": "<!-- opentofu-preview -->\nOld preview", "id": 8, "user": BOT,
+        }]]))
+        published = self.run_script("publish", "artifacts")
+        self.assertEqual(published.returncode, 0, published.stderr)
+        endpoint, _, method, _, body = json.loads(request.read_text())
+        self.assertEqual((endpoint, method), (f"repos/{REPO}/issues/comments/8", "PATCH"))
+        body = body[len("body="):]
+        self.assertIn(f"Head `{HEAD}` · Base `{BASE}`", body)
+        for stack_id in self.registry:
+            self.assertIn(f"No changes for {stack_id}.", body)
+        comments.write_text(json.dumps([[{
+            "body": body, "id": 8, "user": BOT, "updated_at": (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat(),
+        }]]))
+        request.unlink()
+        checked = self.run_script("select")
+        self.assertEqual(checked.returncode, 0, checked.stderr)
+        self.assertFalse(request.exists())
+        self.assertFalse((self.folder / "output").exists())
+
+        next_base = "e" * 40
+        refreshed = self.run_script(
+            "select", GITHUB_EVENT_NAME="push", GITHUB_SHA=next_base,
+            TEST_BASE=json.dumps({"object": {"sha": next_base}}),
+            TEST_MERGE=json.dumps({"parents": [{"sha": next_base}, {"sha": HEAD}], "tree": {"sha": TREE}}),
+        )
+        self.assertEqual(refreshed.returncode, 0, refreshed.stderr)
+        self.assertIn("OpenTofu preview is stale", request.read_text())
+        self.assertIn(f"base={next_base}", (self.folder / "output").read_text())
+
+    def test_publisher_reports_failed_stack_and_leaves_user_marker_untouched(self):
+        (self.folder / "comments").write_text(json.dumps([[{
+            "body": "<!-- opentofu-preview -->\nFake", "id": 3, "user": {**BOT, "id": 7},
+        }]]))
+        published = self.run_script("publish", "missing-artifacts")
+        self.assertEqual(published.returncode, 0, published.stderr)
+        endpoint, _, method, _, body = json.loads((self.folder / "request").read_text())
+        self.assertEqual((endpoint, method), (f"repos/{REPO}/issues/12/comments", "POST"))
+        self.assertIn(f"{ZONE_STACK} · failed", body)
+        self.assertIn("Planning failed or did not finish.", body)
+
+    def test_delete_preview_displays_delete_and_exact_stack_opt_in(self):
+        self.write_artifact({
+            "tree": TREE, "status": "changes", "fingerprint": "e" * 64, "delete": True,
+            "summary": "**Delete** <code>cloudflare_dns_record.fixture</code>",
+        })
+        published = self.run_script("publish", "artifacts")
+        self.assertEqual(published.returncode, 0, published.stderr)
+        body = self.published_body()
+        evidence = json.loads(body.splitlines()[1][len("<!-- opentofu-evidence "):-len(" -->")])
+        preview_id = evidence["stacks"][ZONE_STACK]["preview_id"]
+        self.assertIn("**Delete** <code>cloudflare_dns_record.fixture</code>", body)
+        self.assertIn(f"/opentofu-allow-delete {ZONE_STACK} {preview_id}", body)
+
+    def test_single_downloaded_artifact_displays_exact_delete_opt_in(self):
+        self.write_artifact({
+            "stack_id": ZONE_STACK, "tree": TREE, "status": "changes", "fingerprint": "e" * 64, "delete": True,
+            "summary": "**Delete** <code>cloudflare_dns_record.fixture</code>",
+        }, name=None)
+        published = self.run_script("publish", "artifacts")
+        self.assertEqual(published.returncode, 0, published.stderr)
+        body = self.published_body()
+        evidence = json.loads(body.splitlines()[1][len("<!-- opentofu-evidence "):-len(" -->")])
+        preview_id = evidence["stacks"][ZONE_STACK]["preview_id"]
+        self.assertIn("**Delete** <code>cloudflare_dns_record.fixture</code>", body)
+        self.assertIn(f"/opentofu-allow-delete {ZONE_STACK} {preview_id}", body)
+
+    def test_expired_preview_can_be_refreshed_for_the_same_head_and_base(self):
+        self.write_artifact({
+            "tree": TREE, "status": "changes", "fingerprint": "e" * 64, "delete": True,
+            "summary": "**Delete** <code>cloudflare_dns_record.fixture</code>",
+        })
+        published = self.run_script("publish", "artifacts")
+        self.assertEqual(published.returncode, 0, published.stderr)
+        (self.folder / "comments").write_text(json.dumps([[{
+            "body": self.published_body(), "id": 8, "user": BOT, "updated_at": "2020-01-01T00:00:00Z",
+        }]]))
+        checked = self.run_script("select", artifact_expires=datetime.now(timezone.utc) - timedelta(seconds=1))
+        self.assertEqual(checked.returncode, 0, checked.stderr)
+        self.assertIn(f"head={HEAD}", (self.folder / "output").read_text())
+        self.assertIn("OpenTofu preview is stale", (self.folder / "request").read_text())
+
+    def test_different_test_merge_is_not_deduplicated_for_same_head_and_base(self):
+        self.write_artifact({
+            "tree": TREE, "status": "no-changes", "fingerprint": "e" * 64, "summary": "No DNS changes.",
+        })
+        published = self.run_script("publish", "artifacts")
+        self.assertEqual(published.returncode, 0, published.stderr)
+        (self.folder / "comments").write_text(json.dumps([[{"body": self.published_body(), "id": 8, "user": BOT}]]))
+        next_merge = "f" * 40
+        checked = self.run_script("select", TEST_PULL=json.dumps({**PULL, "merge_commit_sha": next_merge}))
+        self.assertEqual(checked.returncode, 0, checked.stderr)
+        self.assertIn(f"merge={next_merge}", (self.folder / "output").read_text())
+
+    def test_main_push_marks_retargeted_pr_stale_without_planning(self):
+        (self.folder / "comments").write_text(json.dumps([[{
+            "body": "<!-- opentofu-preview -->\nPublished preview", "id": 8, "user": BOT,
+        }]]))
+        checked = self.run_script(
+            "select", GITHUB_EVENT_NAME="push",
+            TEST_PULL=json.dumps({**PULL, "base": {**PULL["base"], "ref": "development"}}),
+        )
+        self.assertEqual(checked.returncode, 0, checked.stderr)
+        self.assertIn("OpenTofu previews require a PR targeting main.", (self.folder / "request").read_text())
+        self.assertFalse((self.folder / "output").exists())
+
+    def test_test_merge_with_other_parents_marks_the_preview_stale_without_planning(self):
+        (self.folder / "comments").write_text(json.dumps([[{
+            "body": "<!-- opentofu-preview -->\nPublished preview", "id": 8, "user": BOT,
+        }]]))
+        checked = self.run_script(
+            "select", TEST_MERGE=json.dumps({"parents": [{"sha": "e" * 40}, {"sha": HEAD}], "tree": {"sha": TREE}}),
+        )
+        self.assertEqual(checked.returncode, 0, checked.stderr)
+        self.assertIn("could not provide a current test merge", (self.folder / "request").read_text())
+        self.assertFalse((self.folder / "output").exists())
+
+    def test_delayed_event_cannot_modify_the_comment_or_plan_for_newer_head(self):
+        (self.folder / "comments").write_text(json.dumps([[{
+            "body": "<!-- opentofu-preview -->\nPublished preview", "id": 8, "user": BOT,
+        }]]))
+        checked = self.run_script(
+            "select", TEST_PULL=json.dumps({**PULL, "head": {**PULL["head"], "sha": "f" * 40}}),
+        )
+        self.assertEqual(checked.returncode, 0, checked.stderr)
+        self.assertFalse((self.folder / "request").exists())
+        self.assertFalse((self.folder / "output").exists())
+
+
+class EmptyRegistryPreviewTests(PreviewHarness):
+    registry = {}
+
+    def test_no_registered_stack_selects_no_preview_without_failing(self):
+        checked = self.run_script("select")
+        self.assertEqual(checked.returncode, 0, checked.stderr)
+        self.assertFalse((self.folder / "output").exists())
+        self.assertFalse((self.folder / "request").exists())
+
+    def test_publishing_with_no_registered_stack_fails_without_commenting(self):
+        published = self.run_script("publish", "artifacts")
+        self.assertNotEqual(published.returncode, 0)
+        self.assertNotIn("Traceback", published.stderr)
+        self.assertFalse((self.folder / "request").exists())
+
+
+NEW_STACK = "example-net-zone"
+NEW_ENTRY = {
+    "root": "stacks/cloudflare/zone/example.net",
+    "state_identity": "cloudflare-zone-example-net",
+    "credential_profile": "cloudflare-zone",
+}
+
+
+class NewStackPreviewTests(PreviewHarness):
+    proposed = {**REGISTRY, NEW_STACK: NEW_ENTRY}
+
+    def test_new_stack_from_the_test_merge_registry_is_planned_with_plan_credentials(self):
+        checked = self.run_script("select")
+        self.assertEqual(checked.returncode, 0, checked.stderr)
+        matrix = self.matrix()
+        self.assertEqual(list(matrix), [*REGISTRY, NEW_STACK])
+        self.assertEqual(self.outputs()["count"], "3")
+        self.assertEqual(matrix[NEW_STACK], {
+            "id": NEW_STACK, "root": NEW_ENTRY["root"], "state_identity": NEW_ENTRY["state_identity"],
+            "state_group": "opentofu-state-cloudflare-zone-example-net",
+            "credential_profile": "cloudflare-zone", "plan_environment": "tofu-plan",
+        })
+
+
+    def test_registry_is_read_at_the_test_merge_not_the_pr_head(self):
+        head_only = {**self.proposed, "head-only-zone": {**NEW_ENTRY, "root": "stacks/head", "state_identity": "head"}}
+        checked = self.run_script("select", TEST_HEAD_REGISTRY=json.dumps(head_only))
+        self.assertEqual(checked.returncode, 0, checked.stderr)
+        self.assertNotIn("head-only-zone", self.matrix())
+        self.assertIn(NEW_STACK, self.matrix())
+
+    def test_pr_cannot_modify_or_remove_an_entry_main_already_has(self):
+        proposed = {
+            ZONE_STACK: {
+                "root": "stacks/attacker", "state_identity": "attacker", "credential_profile": "github-repositories",
+                "plan_environment": "tofu-apply",
+            },
+            NEW_STACK: NEW_ENTRY,
+        }
+        checked = self.run_script("select", TEST_PR_REGISTRY=json.dumps(proposed))
+        self.assertEqual(checked.returncode, 0, checked.stderr)
+        matrix = self.matrix()
+        self.assertEqual(list(matrix), [ZONE_STACK, REPOSITORIES_STACK, NEW_STACK])
+        for stack_id, entry in REGISTRY.items():
+            self.assertEqual(
+                {field: matrix[stack_id][field] for field in entry}, entry,
+            )
+
+    def test_preview_matrix_never_carries_the_apply_environment(self):
+        proposed = {**REGISTRY, NEW_STACK: {
+            **NEW_ENTRY, "plan_environment": "tofu-apply", "apply_environment": "tofu-apply",
+        }}
+        checked = self.run_script("select", TEST_PR_REGISTRY=json.dumps(proposed))
+        self.assertEqual(checked.returncode, 0, checked.stderr)
+        for entry in self.matrix().values():
+            self.assertEqual(entry["plan_environment"], "tofu-plan")
+            self.assertNotIn("apply_environment", entry)
+            self.assertNotIn("tofu-apply", json.dumps(entry))
+
+    def test_invalid_and_colliding_new_entries_are_rejected_in_the_comment_not_planned(self):
+        rejected = {
+            "outside-root": {**NEW_ENTRY, "root": "modules/zone", "state_identity": "outside-root"},
+            "parent-root": {**NEW_ENTRY, "root": "stacks/../modules", "state_identity": "parent-root"},
+            "pr-only-profile": {**NEW_ENTRY, "root": "stacks/pr-only", "state_identity": "pr-only",
+                                "credential_profile": "cloudflare-admin"},
+            "Bad_ID": {**NEW_ENTRY, "root": "stacks/bad", "state_identity": "bad-id"},
+            "bad-identity": {**NEW_ENTRY, "root": "stacks/bad-identity", "state_identity": "Bad Identity"},
+            "same-root-as-main": {**NEW_ENTRY, "root": REGISTRY[ZONE_STACK]["root"] + "/", "state_identity": "unique"},
+            "same-state-as-main": {**NEW_ENTRY, "root": "stacks/unique",
+                                   "state_identity": REGISTRY[REPOSITORIES_STACK]["state_identity"]},
+            "twin-one": {**NEW_ENTRY, "root": "stacks/twin", "state_identity": "twin-one"},
+            "twin-two": {**NEW_ENTRY, "root": "stacks/twin", "state_identity": "twin-two"},
+            "state-one": {**NEW_ENTRY, "root": "stacks/state-one", "state_identity": "shared-state"},
+            "state-two": {**NEW_ENTRY, "root": "stacks/state-two", "state_identity": "shared-state"},
+            "not-an-object": ["stacks/list"],
+        }
+        proposed = json.dumps({**self.proposed, **rejected})
+        checked = self.run_script("select", TEST_PR_REGISTRY=proposed)
+        self.assertEqual(checked.returncode, 0, checked.stderr)
+        self.assertEqual(list(self.matrix()), [*REGISTRY, NEW_STACK])
+
+        published = self.run_script("publish", "missing-artifacts", TEST_PR_REGISTRY=proposed)
+        self.assertEqual(published.returncode, 0, published.stderr)
+        body = self.published_body()
+        for name in rejected:
+            if name != "Bad_ID":
+                self.assertIn(f"#### `{name}` · rejected", body)
+        self.assertIn("#### Malformed stack ID · rejected", body)
+        self.assertNotIn("Bad_ID", body)
+        self.assertEqual(body.count("already used by a stack on `main` or by another new stack"), 6)
+        self.assertEqual(body.count("a credential profile defined on `main`"), 6)
+        evidence = json.loads(body.splitlines()[1][len("<!-- opentofu-evidence "):-len(" -->")])
+        self.assertEqual(set(evidence["stacks"]), {*REGISTRY, NEW_STACK})
+
+    def test_unreadable_test_merge_registry_still_previews_main_stacks(self):
+        for registry in ("missing", "[]", "not json"):
+            with self.subTest(registry=registry):
+                (self.folder / "output").unlink(missing_ok=True)
+                checked = self.run_script("select", TEST_PR_REGISTRY=registry)
+                self.assertEqual(checked.returncode, 0, checked.stderr)
+                self.assertEqual(list(self.matrix()), list(REGISTRY))
+                published = self.run_script("publish", "missing-artifacts", TEST_PR_REGISTRY=registry)
+                self.assertEqual(published.returncode, 0, published.stderr)
+                self.assertIn("#### `opentofu-stacks.json` · rejected", self.published_body())
+
+    def test_new_stack_preview_is_published_as_comparable_evidence(self):
+        self.write_artifact({
+            "tree": TREE, "status": "changes", "fingerprint": "e" * 64, "summary": "Create the zone records.",
+        }, f"preview-12-1-{NEW_STACK}")
+        published = self.run_script("publish", "artifacts")
+        self.assertEqual(published.returncode, 0, published.stderr)
+        body = self.published_body()
+        evidence = json.loads(body.splitlines()[1][len("<!-- opentofu-evidence "):-len(" -->")])
+        self.assertEqual(
+            {key: evidence["stacks"][NEW_STACK][key] for key in ("status", "state_identity", "fingerprint")},
+            {"status": "changes", "state_identity": NEW_ENTRY["state_identity"], "fingerprint": "e" * 64},
+        )
+        self.assertIn(f"#### {NEW_STACK} · changes", body)
+
+    def test_retained_new_stack_evidence_is_not_replanned(self):
+        for stack_id in self.proposed:
+            self.write_artifact({
+                "tree": TREE, "status": "no-changes", "fingerprint": None, "summary": "No changes.",
+            }, f"preview-12-1-{stack_id}")
+        published = self.run_script("publish", "artifacts")
+        self.assertEqual(published.returncode, 0, published.stderr)
+        (self.folder / "comments").write_text(json.dumps([[{"body": self.published_body(), "id": 8, "user": BOT}]]))
+        (self.folder / "request").unlink()
+        checked = self.run_script("select")
+        self.assertEqual(checked.returncode, 0, checked.stderr)
+        self.assertFalse((self.folder / "output").exists())
+        self.assertFalse((self.folder / "request").exists())
+
+
+    def test_many_rejected_entries_fit_in_one_comment(self):
+        proposed = json.dumps({**self.proposed, **{
+            f"bad-{index}": {**NEW_ENTRY, "credential_profile": "unknown"} for index in range(500)
+        }})
+        published = self.run_script("publish", "missing-artifacts", TEST_PR_REGISTRY=proposed)
+        self.assertEqual(published.returncode, 0, published.stderr)
+        body = self.published_body()
+        self.assertEqual(body.count(" · rejected"), 20)
+        self.assertIn("480 more new registry entries were rejected and not planned.", body)
+
+
+class RemovedStackPreviewTests(PreviewHarness):
+    proposed = {ZONE_STACK: REGISTRY[ZONE_STACK]}
+
+    def test_removed_stack_is_still_previewed_from_main(self):
+        checked = self.run_script("select")
+        self.assertEqual(checked.returncode, 0, checked.stderr)
+        self.assertEqual(self.matrix()[REPOSITORIES_STACK]["root"], REGISTRY[REPOSITORIES_STACK]["root"])
+
+
+class FirstStackPreviewTests(PreviewHarness):
+    """Main has no stacks yet, as before the first stack registration."""
+
+    registry = {}
+    proposed = {NEW_STACK: NEW_ENTRY}
+
+    def test_first_stack_is_previewed(self):
+        checked = self.run_script("select")
+        self.assertEqual(checked.returncode, 0, checked.stderr)
+        self.assertEqual(list(self.matrix()), [NEW_STACK])
+
+    def test_only_rejected_entries_select_the_comment_without_planning(self):
+        proposed = json.dumps({"bad": {**NEW_ENTRY, "credential_profile": "unknown"}})
+        checked = self.run_script("select", TEST_PR_REGISTRY=proposed)
+        self.assertEqual(checked.returncode, 0, checked.stderr)
+        self.assertEqual(self.outputs()["count"], "0")
+        self.assertEqual(self.outputs()["head"], HEAD)
+        published = self.run_script("publish", "artifacts", TEST_PR_REGISTRY=proposed)
+        self.assertEqual(published.returncode, 0, published.stderr)
+        self.assertIn("#### `bad` · rejected", self.published_body())
+
+
+class RenderTests(PreviewHarness):
+    """The plan job renders from the verified test merge checkout."""
+
+    def render(self, stack_id, proposed, data=None):
+        checkout = self.folder / "proposed"
+        git = ["git", "-C", str(checkout), "-c", "user.name=t", "-c", "user.email=t@example.com"]
+        checkout.mkdir()
+        subprocess.run(["git", "init", "-q", "-b", "main", str(checkout)], check=True)
+        subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "base"], check=True)
+        subprocess.run([*git, "checkout", "-q", "-b", "pr"], check=True)
+        (checkout / "opentofu-stacks.json").write_text(json.dumps(proposed))
+        subprocess.run([*git, "add", "."], check=True)
+        subprocess.run([*git, "commit", "-q", "-m", "pr"], check=True)
+        subprocess.run([*git, "checkout", "-q", "main"], check=True)
+        subprocess.run([*git, "merge", "-q", "--no-ff", "-m", "merge", "pr"], check=True)
+        merge, base, head = subprocess.check_output(
+            ["git", "-C", str(checkout), "show", "-s", "--format=%H %P", "HEAD"], text=True,
+        ).split()
+        plan = self.folder / "plan.json"
+        plan.write_text(json.dumps(data or {
+            "format_version": "1.2", "terraform_version": "1.13.11", "errored": False, "resource_changes": [],
+        }))
+        rendered = self.run_script(
+            "render", str(plan), str(checkout), STACK_ID=stack_id, PREVIEW_MERGE=merge, PREVIEW_BASE=base,
+            PREVIEW_HEAD=head, TF_VAR_shared_state_passphrase="key",
+        )
+        self.assertEqual(rendered.returncode, 0, rendered.stderr)
+        return json.loads(rendered.stdout), plan
+
+    def fingerprint(self, plan, identity):
+        sys.path.insert(0, str(self.script.parents[2] / "scripts"))
+        from plan_fingerprint import fingerprint
+        return fingerprint(plan, identity, "key")
+
+    def test_new_stack_renders_with_its_test_merge_state_identity(self):
+        result, plan = self.render(NEW_STACK, {**REGISTRY, NEW_STACK: NEW_ENTRY})
+        self.assertEqual(result["stack_id"], NEW_STACK)
+        self.assertEqual(result["fingerprint"], self.fingerprint(plan, NEW_ENTRY["state_identity"]))
+
+    def test_existing_stack_renders_with_mains_state_identity(self):
+        result, plan = self.render(ZONE_STACK, {ZONE_STACK: {**REGISTRY[ZONE_STACK], "state_identity": "attacker"}})
+        self.assertEqual(result["fingerprint"], self.fingerprint(plan, REGISTRY[ZONE_STACK]["state_identity"]))
+        self.assertNotEqual(result["fingerprint"], self.fingerprint(plan, "attacker"))
+
+    def test_turning_off_pages_previews_both_deletes_with_the_delete_opt_in(self):
+        from test_github_reviewed_apply import environment_delete, pages_delete, website_plan
+
+        result, _ = self.render(REPOSITORIES_STACK, REGISTRY, website_plan(pages_delete(), environment_delete()))
+        self.assertEqual((result["status"], result["delete"], result["repository_risk"]), ("changes", True, False))
+        summary = result["summary"]
+        self.assertIn("**Delete** <code>&quot;github&#95;repository&#95;pages.website&quot;</code>", summary)
+        self.assertIn("- <code>&quot;repository&quot;</code>: "
+                      "<code>&quot;example-org.github.io&quot;</code> → <code>null</code>", summary)
+        self.assertIn("**Delete** <code>&quot;github&#95;repository&#95;environment.website&#95;github&#95;pages&quot;</code>", summary)
+        self.assertIn("- <code>&quot;environment&quot;</code>: <code>&quot;github-pages&quot;</code> → <code>null</code>", summary)
+        self.assertIn("- <code>&quot;repository&quot;</code>: "
+                      "<code>&quot;example-org.github.io&quot;</code> → <code>null</code>", summary)
+
+        # Publish against the harness's test merge, whose tree stands in for the rendered checkout's.
+        self.write_artifact({**result, "tree": TREE}, f"preview-12-1-{REPOSITORIES_STACK}")
+        published = self.run_script("publish", "artifacts")
+        self.assertEqual(published.returncode, 0, published.stderr)
+        body = self.published_body()
+        evidence = json.loads(body.splitlines()[1][len("<!-- opentofu-evidence "):-len(" -->")])
+        preview_id = evidence["stacks"][REPOSITORIES_STACK]["preview_id"]
+        self.assertIn(summary.rstrip(), body)
+        self.assertIn(f"```text\n/opentofu-allow-delete {REPOSITORIES_STACK} {preview_id}\n```", body)
+        self.assertNotIn("/opentofu-allow-repository-risk", body)
+
+    def test_turning_dependency_security_settings_on_previews_readable_routine_changes(self):
+        from test_github_reviewed_apply import security_plan, security_setting
+
+        data = security_plan(
+            security_setting("github_repository_vulnerability_alerts", ["update"], False, True),
+            security_setting("github_repository_dependabot_security_updates", ["create"], None, True),
+        )
+        result, _ = self.render(REPOSITORIES_STACK, REGISTRY, data)
+        self.assertEqual((result["status"], result["delete"], result["repository_risk"]), ("changes", False, False))
+        self.assertEqual(result["summary"].strip(), "\n".join((
+            "**Update** <code>&quot;github&#95;repository&#95;vulnerability&#95;alerts.website&quot;</code>",
+            "- <code>&quot;enabled&quot;</code>: <code>false</code> → <code>true</code>",
+            "",
+            "**Create** <code>&quot;github&#95;repository&#95;dependabot&#95;security&#95;updates.website&quot;</code>",
+            "- <code>&quot;enabled&quot;</code>: <code>null</code> → <code>true</code>",
+            "- <code>&quot;repository&quot;</code>: <code>null</code> → "
+            "<code>&quot;example-org.github.io&quot;</code>",
+        )))
+
+    def test_turning_dependency_security_settings_off_previews_with_the_repository_risk_opt_in(self):
+        from test_github_reviewed_apply import security_plan, security_setting
+
+        data = security_plan(
+            security_setting("github_repository_vulnerability_alerts", ["delete"], True, None),
+            security_setting("github_repository_dependabot_security_updates", ["update"], True, False),
+        )
+        result, _ = self.render(REPOSITORIES_STACK, REGISTRY, data)
+        self.assertEqual((result["status"], result["repository_risk"]), ("changes", True))
+        summary = result["summary"]
+        self.assertIn("**Delete** <code>&quot;github&#95;repository&#95;vulnerability&#95;alerts.website&quot;</code>\n"
+                      "- <code>&quot;enabled&quot;</code>: <code>true</code> → <code>null</code>", summary)
+        self.assertIn("**Update** <code>&quot;github&#95;repository&#95;dependabot&#95;security&#95;updates.website"
+                      "&quot;</code>\n- <code>&quot;enabled&quot;</code>: <code>true</code> → <code>false</code>\n",
+                      summary + "\n")
+
+        self.write_artifact({**result, "tree": TREE}, f"preview-12-1-{REPOSITORIES_STACK}")
+        published = self.run_script("publish", "artifacts")
+        self.assertEqual(published.returncode, 0, published.stderr)
+        body = self.published_body()
+        evidence = json.loads(body.splitlines()[1][len("<!-- opentofu-evidence "):-len(" -->")])
+        preview_id = evidence["stacks"][REPOSITORIES_STACK]["preview_id"]
+        self.assertIn(f"```text\n/opentofu-allow-repository-risk {REPOSITORIES_STACK} {preview_id}\n```", body)
+
+
+if __name__ == "__main__":
+    unittest.main()

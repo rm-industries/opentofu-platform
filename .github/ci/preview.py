@@ -1,0 +1,508 @@
+#!/usr/bin/env python3
+"""Gate, render, and publish the automatic stack preview."""
+
+import base64
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import time
+from urllib.parse import quote
+
+from deployment import sha256
+from plan_policy import PROFILES, rollout_policy
+from stacks import ID, load_profiles, load_stacks, stack_entry
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+from plan_fingerprint import fingerprint, read_plan
+from plan_rendering import PreviewError, render
+
+
+MARKER = "<!-- opentofu-preview -->"
+BOT_ID = 41898282
+SHA = r"[a-f0-9]{40}"
+DIGEST = r"[a-f0-9]{64}"
+LIMIT = 60_000
+MAX_REJECTED = 20
+REGISTRY_FILE = "opentofu-stacks.json"
+# Preview jobs only ever receive the plan environment. The apply environment is never part of the matrix.
+PREVIEW_FIELDS = ("id", "root", "state_identity", "state_group", "credential_profile", "plan_environment")
+UNREADABLE_REGISTRY = (
+    "The test merge's stack registry is not a readable JSON object, so no new stack is previewed. "
+    "Stacks already registered on `main` are still previewed."
+)
+INVALID_ENTRY = (
+    "This new registry entry is invalid, so it was not planned. It needs a well-formed ID and state identity, "
+    "a root under `stacks/`, and a credential profile defined on `main`."
+)
+COLLIDING_ENTRY = (
+    "This new stack was not planned. Its root or state identity is already used by a stack on `main` "
+    "or by another new stack in this PR. Give each stack a unique root and state identity."
+)
+
+
+def api(endpoint, *args):
+    result = subprocess.run(
+        ["gh", "api", endpoint, *args], capture_output=True, check=True, text=True,
+    )
+    return json.loads(result.stdout) if result.stdout else None
+
+
+def output(name, value):
+    with Path(os.environ["GITHUB_OUTPUT"]).open("a") as stream:
+        print(f"{name}={value}", file=stream)
+
+
+def compact(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":"))
+
+
+def stack_preview_id(head, base, run_id, attempt, name, digest):
+    return sha256(compact([head, base, run_id, attempt, name, digest]).encode())
+
+
+def timestamp(value):
+    return datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+
+def retained(artifact, now):
+    return artifact["expired"] is False and now < timestamp(artifact["expires_at"])
+
+
+def parse_evidence(body):
+    lines = body.splitlines()
+    if len(lines) < 2 or lines[0] != MARKER:
+        return None
+    match = re.fullmatch(r"<!-- opentofu-evidence (.+) -->", lines[1])
+    if not match:
+        return None
+    try:
+        evidence = json.loads(match[1])
+        if (
+            evidence["version"] == 1 and all(
+                re.fullmatch(SHA, evidence[field]) for field in ("head", "base", "merge", "tree")
+            )
+            and all(type(evidence[field]) is int and evidence[field] > 0 for field in ("run_id", "run_attempt"))
+            and isinstance(evidence["stacks"], dict)
+        ):
+            return evidence
+    except (KeyError, TypeError, ValueError):
+        pass
+    return None
+
+
+def is_preview_comment(comment):
+    user = comment["user"]
+    return (
+        user["login"] == "github-actions[bot]" and user["type"] == "Bot"
+        and user["id"] == BOT_ID and comment["body"].startswith(MARKER + "\n")
+    )
+
+
+def existing_comment(repo, number):
+    pages = api(f"repos/{repo}/issues/{number}/comments", "--paginate", "--slurp")
+    comments = [comment for page in pages for comment in page if is_preview_comment(comment)]
+    if len(comments) > 1:
+        raise PreviewError("Multiple automation preview comments need maintainer review.")
+    return comments[0] if comments else None
+
+
+def save_comment(repo, number, previous, body):
+    if previous:
+        endpoint, method = f"repos/{repo}/issues/comments/{int(previous['id'])}", "PATCH"
+    else:
+        endpoint, method = f"repos/{repo}/issues/{number}/comments", "POST"
+    api(endpoint, "--method", method, "--raw-field", f"body={body}")
+
+
+def event():
+    return json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
+
+
+def targets():
+    repo = os.environ["GITHUB_REPOSITORY"]
+    if os.environ["GITHUB_EVENT_NAME"] == "pull_request_target":
+        pulls = [event()["pull_request"]]
+    else:
+        pages = api(f"repos/{repo}/pulls?state=open&per_page=100", "--paginate", "--slurp")
+        pulls = [pull for page in pages for pull in page]
+    repo_id = int(os.environ["GITHUB_REPOSITORY_ID"])
+    matches = [
+        {"number": int(pull["number"])} for pull in pulls
+        if (pull["head"]["repo"] or {}).get("id") == repo_id
+    ]
+    output("matrix", compact({"include": matches}))
+    output("any", str(bool(matches)).lower())
+
+
+def eligible(repo, user):
+    if user["type"] != "User":
+        return False
+    permission = api(f"repos/{repo}/collaborators/{quote(user['login'], safe='')}/permission")
+    return permission["user"]["id"] == user["id"] and permission["permission"] in {"admin", "maintain", "write"}
+
+
+def live_pull(repo, number):
+    pull = api(f"repos/{repo}/pulls/{number}")
+    repo_id = int(os.environ["GITHUB_REPOSITORY_ID"])
+    base = api(f"repos/{repo}/git/ref/heads/main")["object"]["sha"]
+    head = pull["head"]["sha"]
+    if (
+        pull["state"] != "open"
+        or (pull["base"]["repo"] or {}).get("id") != repo_id
+        or not re.fullmatch(SHA, base) or not re.fullmatch(SHA, head)
+        or base != os.environ["GITHUB_SHA"]
+    ):
+        return None
+    if os.environ["GITHUB_EVENT_NAME"] == "pull_request_target":
+        snapshot = event()
+        if snapshot["pull_request"]["head"]["sha"] != head:
+            return None
+    same_repo = (pull["head"]["repo"] or {}).get("id") == repo_id
+    trusted = pull["base"]["ref"] == "main" and same_repo and eligible(repo, pull["user"])
+    if trusted and os.environ["GITHUB_EVENT_NAME"] == "pull_request_target":
+        trusted = eligible(repo, snapshot["sender"])
+    return pull, head, base, trusted
+
+
+def context():
+    number = os.environ["PR_NUMBER"]
+    if (
+        not re.fullmatch(r"[1-9][0-9]*", number) or os.environ["GITHUB_REF"] != "refs/heads/main"
+        or os.environ["GITHUB_EVENT_NAME"] not in {"push", "pull_request_target"}
+    ):
+        raise PreviewError("The preview must originate from trusted main for a specific pull request.")
+    return os.environ["GITHUB_REPOSITORY"], number
+
+
+def proposed_registry(repo, merge):
+    """Read the stack registry at the verified test merge commit, or None when it is not a JSON object."""
+    try:
+        response = api(f"repos/{repo}/contents/{REGISTRY_FILE}?ref={merge}")
+        if response["encoding"] != "base64":
+            return None
+        registry = json.loads(base64.b64decode(response["content"]))
+    except (subprocess.CalledProcessError, KeyError, TypeError, ValueError):
+        return None
+    return registry if isinstance(registry, dict) else None
+
+
+def checkout_registry(checkout):
+    try:
+        registry = json.loads((Path(checkout) / REGISTRY_FILE).read_text())
+    except (OSError, ValueError):
+        return None
+    return registry if isinstance(registry, dict) else None
+
+
+def entry_label(name):
+    return f"`{name}`" if isinstance(name, str) and len(name) <= 64 and re.fullmatch(ID, name) else "Malformed stack ID"
+
+
+def preview_stacks(proposed):
+    """Return main's stacks plus valid new stacks from the test merge, and the rejected new entries.
+
+    Main's registry and credential profiles are authoritative. The PR can only add IDs that main lacks.
+    It can never change or remove an entry main already has.
+    """
+    current = load_stacks()
+    planned = dict(current)
+    if proposed is None:
+        return planned, [(f"`{REGISTRY_FILE}`", UNREADABLE_REGISTRY)]
+    profiles = load_profiles()
+    rejected, candidates = [], {}
+    for name, entry in proposed.items():
+        if name in current:
+            continue
+        try:
+            # The root directory exists only in the test merge, so preview-stack.sh checks it before planning.
+            candidates[name] = stack_entry(name, entry, profiles, None)
+        except (AttributeError, KeyError, TypeError, ValueError):
+            rejected.append((entry_label(name), INVALID_ENTRY))
+    for name, stack in candidates.items():
+        others = [*current.values(), *(other for key, other in candidates.items() if key != name)]
+        if any(stack[field] == other[field] for other in others for field in ("root", "state_identity")):
+            rejected.append((entry_label(name), COLLIDING_ENTRY))
+        else:
+            planned[name] = stack
+    return planned, rejected
+
+
+def evidence_retained(repo, number, evidence, stacks):
+    if evidence["stacks"].keys() != stacks.keys() or any(
+        result["status"] not in {"changes", "no-changes"} or result["state_identity"] != stacks[name]["state_identity"]
+        for name, result in evidence["stacks"].items()
+    ):
+        return False
+    run_id, attempt = evidence["run_id"], evidence["run_attempt"]
+    root = f"repos/{repo}/actions/runs/{run_id}"
+    run = api(root)
+    if run["run_attempt"] != attempt or run.get("conclusion") in {"cancelled", "timed_out", "stale"}:
+        return False
+    pages = api(f"{root}/artifacts?per_page=100", "--paginate", "--slurp")
+    now = datetime.now(timezone.utc)
+    names = {f"preview-{number}-{attempt}-{name}" for name in stacks}
+    matches = [artifact for page in pages for artifact in page["artifacts"] if artifact["name"] in names]
+    return (
+        len(matches) == len(names) and {artifact["name"] for artifact in matches} == names
+        and all(retained(artifact, now) for artifact in matches)
+    )
+
+
+def select():
+    repo, number = context()
+    live = live_pull(repo, number)
+    if not live:
+        return
+    pull, head, base, trusted = live
+    previous = existing_comment(repo, number)
+    evidence = parse_evidence(previous["body"]) if previous else None
+    if not trusted:
+        if previous:
+            reason = (
+                "This revision has credential-free validation only." if pull["base"]["ref"] == "main"
+                else "OpenTofu previews require a PR targeting main."
+            )
+            mark_stale(repo, number, previous, head, base, reason)
+        return
+
+    # The PR API computes the test merge asynchronously after head or base changes.
+    for _ in range(6):
+        if pull["mergeable"] is not None:
+            break
+        time.sleep(3)
+        live = live_pull(repo, number)
+        if not live or live[1:] != (head, base, True):
+            return
+        pull = live[0]
+    merge = pull["merge_commit_sha"]
+    if not test_merge_ready(repo, pull, base, head):
+        if previous:
+            mark_stale(
+                repo, number, previous, head, base,
+                "GitHub could not provide a current test merge. Resolve merge conflicts, update the PR, or rerun the workflow.",
+            )
+        return
+    stacks, rejected = preview_stacks(proposed_registry(repo, merge))
+    if not stacks and not rejected:
+        # No stack is registered on main or added by this PR, so there is nothing to preview.
+        return
+    if (
+        evidence and (evidence["head"], evidence["base"], evidence["merge"]) == (head, base, merge)
+        and evidence_retained(repo, number, evidence, stacks)
+    ):
+        return
+    if previous:
+        mark_stale(repo, number, previous, head, base, "A replacement preview is pending.")
+    output("head", head)
+    output("base", base)
+    output("merge", merge)
+    output("matrix", compact({"include": [
+        {field: stack[field] for field in PREVIEW_FIELDS} for stack in stacks.values()
+    ]}))
+    output("count", str(len(stacks)))
+
+
+def mark_stale(repo, number, previous, head, base, reason):
+    body = f"{MARKER}\n### OpenTofu preview is stale\n\nCurrent head `{head}` · Base `{base}`\n\n{reason}"
+    if previous["body"] != body:
+        save_comment(repo, number, previous, body)
+
+
+def recheck():
+    repo, number = context()
+    live = live_pull(repo, number)
+    if (
+        not live or live[1:] != (os.environ["PREVIEW_HEAD"], os.environ["PREVIEW_BASE"], True)
+        or live[0]["mergeable"] is not True
+        or live[0]["merge_commit_sha"] != os.environ["PREVIEW_MERGE"]
+    ):
+        raise PreviewError("The eligible PR head, main tip, or test merge advanced.")
+    return repo, number
+
+
+def verify_merge(checkout):
+    merge, base, head = subprocess.check_output(
+        ["git", "-C", checkout, "show", "-s", "--format=%H %P", "HEAD"], text=True,
+    ).split()
+    if (merge, base, head) != tuple(os.environ[f"PREVIEW_{name}"] for name in ("MERGE", "BASE", "HEAD")):
+        raise PreviewError("The test merge does not have the exact main and PR parents.")
+    tree = subprocess.check_output(["git", "-C", checkout, "rev-parse", "HEAD^{tree}"], text=True).strip()
+    if not re.fullmatch(SHA, tree):
+        raise PreviewError("The test merge tree is invalid.")
+    return tree
+
+
+def stack_preview(filename, checkout):
+    tree = verify_merge(checkout)
+    stack = preview_stacks(checkout_registry(checkout))[0][os.environ["STACK_ID"]]
+    plan = read_plan(filename)
+    resources = plan.get("resource_changes", [])
+    output_changes = sum(change["actions"] != ["no-op"] for change in plan.get("output_changes", {}).values())
+    changes = (
+        any(
+            resource.get("previous_address") or resource["change"]["actions"] != ["no-op"]
+            for resource in resources
+        )
+        or output_changes
+    )
+    profile = stack["credential_profile"]
+    policy = rollout_policy(plan, profile)
+    summary = render(filename, profile=profile)
+    block_reason = PROFILES[profile].block_reason
+    if block_reason and changes and policy == "blocked":
+        summary += f"\n{block_reason}\n"
+    if output_changes:
+        from reviewed_plan import render_output_changes
+
+        summary += "\n\n" + render_output_changes(plan)
+    if len(summary.encode()) > LIMIT // 2:
+        raise PreviewError("The sanitized stack preview exceeds the PR comment size limit.")
+    try:
+        digest = fingerprint(filename, stack["state_identity"], os.environ["TF_VAR_shared_state_passphrase"], profile)
+    except PreviewError:
+        digest = None
+    print(compact({
+        "stack_id": stack["id"], "tree": tree,
+        "status": "changes" if changes else "no-changes", "fingerprint": digest,
+        "summary": summary, "delete": policy == "delete",
+        "repository_risk": policy == "repository-risk",
+    }))
+
+
+def preview_header(repo, head, base, run_id, attempt):
+    url = f"{os.environ['GITHUB_SERVER_URL']}/{repo}/actions/runs/{run_id}/attempts/{attempt}"
+    return ["### OpenTofu stack preview", f"Head `{head}` · Base `{base}` · [Workflow run]({url})"]
+
+
+def delete_opt_in(name, preview_id):
+    return f"/opentofu-allow-delete {name} {preview_id}"
+
+
+def repository_risk_opt_in(name, preview_id):
+    return f"/opentofu-allow-repository-risk {name} {preview_id}"
+
+
+def preview_section(name, status, summary, digest, preview_id, delete=False, repository_risk=False):
+    sections = [f"#### {name} · {status.replace('-', ' ')}", summary.rstrip()]
+    if status == "changes":
+        sections.append(f"Preview ID `{preview_id}`" if digest else "Automatic comparison is unavailable for this plan.")
+        if delete and digest:
+            sections.extend([
+                "To authorize these exact high-impact changes before merging, copy the following line into an approving "
+                "review, or post it as a standalone comment on your own PR if you have repository write access.",
+                f"```text\n{delete_opt_in(name, preview_id)}\n```",
+            ])
+        if repository_risk and digest:
+            sections.extend([
+                "The following line records exact opt-in for the displayed high-impact repository changes. "
+                "Put it in your approving review, or post it by itself on your own PR if you have repository write access.",
+                f"```text\n{repository_risk_opt_in(name, preview_id)}\n```",
+            ])
+    return sections
+
+
+def test_merge_tree(repo, merge, base, head):
+    commit = api(f"repos/{repo}/git/commits/{merge}")
+    if [parent["sha"] for parent in commit["parents"]] != [base, head]:
+        raise PreviewError("The test merge does not have the exact main and PR parents.")
+    tree = commit["tree"]["sha"]
+    if not re.fullmatch(SHA, tree):
+        raise PreviewError("The test merge tree is invalid.")
+    return tree
+
+
+def test_merge_ready(repo, pull, base, head):
+    """True when GitHub reports a test merge whose parents are exactly the main tip and the PR head."""
+    merge = pull["merge_commit_sha"]
+    if pull["mergeable"] is not True or not re.fullmatch(SHA, merge or ""):
+        return False
+    try:
+        test_merge_tree(repo, merge, base, head)
+    except PreviewError:
+        # GitHub recomputes the test merge asynchronously, so it can briefly lag a new main tip.
+        return False
+    return True
+
+
+def rejected_sections(rejected):
+    sections = []
+    for label, reason in rejected[:MAX_REJECTED]:
+        sections.extend([f"#### {label} · rejected", reason])
+    if len(rejected) > MAX_REJECTED:
+        sections.append(f"{len(rejected) - MAX_REJECTED} more new registry entries were rejected and not planned.")
+    return sections
+
+
+def publish(directory):
+    repo, number = recheck()
+    previous = existing_comment(repo, number)
+    run_id, run_attempt = (int(os.environ[name]) for name in ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT"))
+    head, base, merge = (os.environ[f"PREVIEW_{name}"] for name in ("HEAD", "BASE", "MERGE"))
+    tree = test_merge_tree(repo, merge, base, head)
+    evidence = {
+        "version": 1, "head": head, "base": base, "merge": merge, "tree": tree,
+        "run_id": run_id, "run_attempt": run_attempt, "stacks": {},
+    }
+    sections = preview_header(repo, head, base, run_id, run_attempt)
+    stacks, rejected = preview_stacks(proposed_registry(repo, merge))
+    if not stacks and not rejected:
+        raise PreviewError("No OpenTofu stack is registered, so there is no preview to publish.")
+    rejections = rejected_sections(rejected)
+    reserved = 1500 + len("\n\n".join(rejections).encode())
+    stack_limit = min(LIMIT // 2, (LIMIT - reserved) // max(1, len(stacks)) - 700)
+    for name, stack in stacks.items():
+        path = Path(directory) / f"preview-{number}-{run_attempt}-{name}" / "preview.json"
+        # download-artifact extracts a single match directly into the destination.
+        flat = not path.is_file()
+        if flat:
+            path = Path(directory) / "preview.json"
+        try:
+            result = json.loads(path.read_text()) if path.is_file() else {}
+        except (ValueError, OSError):
+            result = {}
+        if not isinstance(result, dict) or (flat and result.get("stack_id") != name):
+            result = {}
+        status, digest, summary = "failed", None, "Planning failed or did not finish. See the workflow run."
+        if (
+            result.get("tree") == tree and result.get("status") in {"changes", "no-changes"}
+            and (result.get("fingerprint") is None or re.fullmatch(DIGEST, result["fingerprint"]))
+            and isinstance(result.get("summary"), str) and len(result["summary"].encode()) <= LIMIT // 2
+        ):
+            status, digest, summary = (result[key] for key in ("status", "fingerprint", "summary"))
+            if len(summary.encode()) > stack_limit:
+                digest = None
+                summary = "The sanitized result exceeds the available comment space. See the workflow artifact."
+
+        preview_id = stack_preview_id(head, base, run_id, run_attempt, name, digest)
+        evidence["stacks"][name] = {
+            "status": status, "state_identity": stack["state_identity"], "fingerprint": digest, "preview_id": preview_id,
+        }
+        sections.extend(preview_section(
+            name, status, summary, digest, preview_id,
+            delete=result.get("delete") is True, repository_risk=result.get("repository_risk") is True,
+        ))
+    sections.extend(rejections)
+
+    header = f"{MARKER}\n<!-- opentofu-evidence {compact(evidence)} -->\n\n"
+    body = header + "\n\n".join(sections)
+    if len(body.encode()) > LIMIT:
+        raise PreviewError("The combined sanitized preview exceeds the PR comment size limit.")
+    recheck()
+    save_comment(repo, number, previous, body)
+
+
+if __name__ == "__main__":
+    try:
+        command, *args = sys.argv[1:]
+        {
+            "select": select, "targets": targets, "recheck": recheck,
+            "verify-merge": verify_merge, "render": stack_preview, "publish": publish,
+        }[command](*args)
+    except PreviewError as error:
+        sys.exit(str(error))
+    except (KeyError, TypeError, ValueError, OSError, subprocess.CalledProcessError):
+        sys.exit("OpenTofu preview failed. Inspect the workflow setup or configuration privately.")

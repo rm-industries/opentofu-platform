@@ -1,0 +1,85 @@
+#!/usr/bin/env python3
+"""Classify a freshly saved plan and write its sanitized operator summary."""
+
+import os
+from pathlib import Path
+import shutil
+import sys
+
+from deployment import DeploymentError, record
+from plan_policy import PROFILES, rollout_policy
+from stacks import load_stacks
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+from plan_fingerprint import fingerprint, read_plan
+from plan_rendering import PreviewError, render
+
+
+def output(name, value):
+    with Path(os.environ["GITHUB_OUTPUT"]).open("a") as stream:
+        print(f"{name}={value}", file=stream)
+
+
+def write_artifact(private_directory, artifact_directory, purpose):
+    path = Path(private_directory, "plan.json")
+    plan = read_plan(path)
+    stack_id = os.environ["STACK_ID"]
+    stack = load_stacks()[stack_id]
+    profile = stack["credential_profile"]
+    policy = rollout_policy(plan, profile)
+    applicable = policy in {"routine", "delete", "repository-risk"}
+
+    if purpose == "verify" and policy != "no-changes":
+        raise PreviewError("Fresh read-only verification found differences.")
+
+    print(f"### OpenTofu {purpose} for `{stack_id}`\n")
+    if applicable:
+        print(render(path, "delete-plan" if policy in {"delete", "repository-risk"} else "plan", profile))
+    elif policy in {"blocked", "no-changes"}:
+        try:
+            print(render(path, profile=profile))
+        except PreviewError:
+            pass
+
+    if applicable and plan.get("output_changes"):
+        from reviewed_plan import render_output_changes
+
+        print(render_output_changes(plan))
+
+    if policy == "blocked":
+        print(PROFILES[profile].block_reason or (
+            "Apply is blocked. This plan contains unsupported operations, replacements, or state drift."
+        ))
+    elif policy == "no-changes":
+        print("The fresh plan requires no apply.")
+    elif policy == "repository-risk":
+        print("This plan requires explicit repository-risk opt-in in the matching PR.")
+    elif policy == "delete":
+        print(PROFILES[profile].delete_notice)
+    if purpose == "verify":
+        return
+
+    # A zero-change or blocked plan still records that it observed newer state.
+    digest = None
+    if applicable:
+        try:
+            digest = fingerprint(path, stack["state_identity"], os.environ["TF_VAR_shared_state_passphrase"], profile)
+        except PreviewError:
+            pass
+    artifact = Path(artifact_directory)
+    artifact.mkdir(mode=0o700)
+    plan_file = Path(private_directory, "plan.tfplan")
+    record(plan_file, artifact / "provenance.json", policy, digest)
+    if applicable:
+        shutil.copyfile(plan_file, artifact / "plan.tfplan")
+        (artifact / "plan.tfplan").chmod(0o600)
+    output("policy", policy)
+
+
+if __name__ == "__main__":
+    try:
+        write_artifact(*sys.argv[1:])
+    except (DeploymentError, PreviewError) as error:
+        sys.exit(str(error))
+    except (KeyError, TypeError, ValueError, OSError):
+        sys.exit("The private OpenTofu plan could not be classified.")
