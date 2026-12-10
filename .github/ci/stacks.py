@@ -8,7 +8,9 @@ from pathlib import Path, PurePosixPath
 import re
 
 
-REPOSITORY = Path(__file__).resolve().parents[2]
+# The client repository: OPENTOFU_CLIENT_ROOT, or the working directory. The workflows run the platform's code
+# from its own checkout, so this is never the platform itself.
+REPOSITORY = Path(os.environ.get("OPENTOFU_CLIENT_ROOT") or ".").resolve()
 
 
 ID = r"[a-z0-9][a-z0-9-]*"

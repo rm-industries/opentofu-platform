@@ -1,0 +1,154 @@
+name: Apply one OpenTofu stack
+
+on:
+  workflow_call:
+    inputs:
+      stack_id:
+        required: true
+        type: string
+      root:
+        required: true
+        type: string
+      state_identity:
+        required: true
+        type: string
+      credential_profile:
+        required: true
+        type: string
+      plan_environment:
+        required: true
+        type: string
+      apply_environment:
+        required: true
+        type: string
+      plan_run_id:
+        required: true
+        type: string
+      plan_artifact_id:
+        required: true
+        type: string
+      verify_credentials_only:
+        type: boolean
+        default: false
+      allow_delete:
+        type: boolean
+        default: false
+    secrets:
+      OP_SERVICE_ACCOUNT_TOKEN:
+        required: false
+
+permissions: {}
+
+env:
+  STACK_ID: ${{ inputs.stack_id }}
+  STACK_ROOT: ${{ inputs.root }}
+  STATE_IDENTITY: ${{ inputs.state_identity }}
+  CREDENTIAL_PROFILE: ${{ inputs.credential_profile }}
+
+jobs:
+  apply:
+    if: github.ref == 'refs/heads/main' && (inputs.credential_profile != 'github-repositories' || inputs.verify_credentials_only || github.event_name == 'push')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: ${{ inputs.apply_environment }}
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The platform's scripts.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: rm-industries/opentofu-platform
+          path: .opentofu-platform
+          persist-credentials: false
+      - name: Validate and download the exact reviewed plan
+        if: ${{ !inputs.verify_credentials_only }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PLAN_RUN_ID: ${{ inputs.plan_run_id }}
+          PLAN_ARTIFACT_ID: ${{ inputs.plan_artifact_id }}
+          ALLOW_DELETE: ${{ inputs.allow_delete }}
+        run: |
+          private_dir=$(mktemp -d)
+          umask 077
+          python3 .opentofu-platform/.github/ci/deployment.py fetch "$private_dir"
+          printf 'APPLY_DIR=%s\n' "$private_dir" >> "$GITHUB_ENV"
+      - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
+        with:
+          tofu_version_file: .opentofu-version
+          tofu_wrapper: false
+      - name: Install 1Password CLI for Environment access
+        if: vars.OPENTOFU_CREDENTIAL_SOURCE == 'onepassword-service-account'
+        uses: 1Password/install-cli-action@1a3160d5e9de1ae0803eaa08a88746f5ae3daa50 # v4.1.0
+        with:
+          version: '2.42.0'
+      - name: Apply the saved plan or verify Deploy credentials
+        env:
+          GH_TOKEN: ${{ github.token }}
+          R2_STATE_ENDPOINT: ${{ vars.R2_STATE_ENDPOINT }}
+          R2_STATE_REGION: ${{ vars.R2_STATE_REGION }}
+          TF_VAR_cloudflare_account_id: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          ORGANIZATION_BILLING_EMAIL: ${{ vars.ORGANIZATION_BILLING_EMAIL }}
+          TF_VAR_cloudflare_zone_id: ${{ vars.CLOUDFLARE_ZONE_ID }}
+          PLAN_RUN_ID: ${{ inputs.plan_run_id }}
+          PLAN_ARTIFACT_ID: ${{ inputs.plan_artifact_id }}
+          ALLOW_DELETE: ${{ inputs.allow_delete }}
+          CREDENTIAL_SOURCE: ${{ vars.OPENTOFU_CREDENTIAL_SOURCE }}
+          OP_ENVIRONMENT_ID: ${{ vars.OP_ENVIRONMENT_ID }}
+          OP_SERVICE_ACCOUNT_TOKEN: ${{ vars.OPENTOFU_CREDENTIAL_SOURCE == 'onepassword-service-account' && secrets.OP_SERVICE_ACCOUNT_TOKEN || '' }}
+          VERIFY_CREDENTIALS_ONLY: ${{ inputs.verify_credentials_only }}
+        run: |
+          if [[ "$VERIFY_CREDENTIALS_ONLY" == true ]]; then
+            test "$GITHUB_EVENT_NAME" = workflow_dispatch
+            test -z "$PLAN_RUN_ID" && test -z "$PLAN_ARTIFACT_ID" && test "$ALLOW_DELETE" = false || exit 1
+            test "$CREDENTIAL_SOURCE" = onepassword-service-account
+            python3 .opentofu-platform/.github/ci/deployment.py current-main
+            unset GH_TOKEN
+            bash .opentofu-platform/.github/ci/with-stack-credentials.sh write bash .opentofu-platform/.github/ci/verify-stack.sh
+          else
+            python3 .opentofu-platform/.github/ci/deployment.py ready "$APPLY_DIR"
+            bash .opentofu-platform/.github/ci/with-stack-credentials.sh write bash .opentofu-platform/.github/ci/apply-stack.sh
+          fi
+
+  verify:
+    needs: apply
+    if: ${{ !inputs.verify_credentials_only }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: ${{ inputs.plan_environment }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The platform's scripts.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: rm-industries/opentofu-platform
+          path: .opentofu-platform
+          persist-credentials: false
+      - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
+        with:
+          tofu_version_file: .opentofu-version
+          tofu_wrapper: false
+      - name: Install 1Password CLI for Environment access
+        if: vars.OPENTOFU_CREDENTIAL_SOURCE == 'onepassword-service-account'
+        uses: 1Password/install-cli-action@1a3160d5e9de1ae0803eaa08a88746f5ae3daa50 # v4.1.0
+        with:
+          version: '2.42.0'
+      - name: Verify zero changes with a fresh read-only plan
+        env:
+          R2_STATE_ENDPOINT: ${{ vars.R2_STATE_ENDPOINT }}
+          R2_STATE_REGION: ${{ vars.R2_STATE_REGION }}
+          TF_VAR_cloudflare_account_id: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          ORGANIZATION_BILLING_EMAIL: ${{ vars.ORGANIZATION_BILLING_EMAIL }}
+          TF_VAR_cloudflare_zone_id: ${{ vars.CLOUDFLARE_ZONE_ID }}
+          CREDENTIAL_SOURCE: ${{ vars.OPENTOFU_CREDENTIAL_SOURCE }}
+          OP_ENVIRONMENT_ID: ${{ vars.OP_ENVIRONMENT_ID }}
+          OP_SERVICE_ACCOUNT_TOKEN: ${{ vars.OPENTOFU_CREDENTIAL_SOURCE == 'onepassword-service-account' && secrets.OP_SERVICE_ACCOUNT_TOKEN || '' }}
+        run: bash .opentofu-platform/.github/ci/with-stack-credentials.sh read bash .opentofu-platform/.github/ci/verify-stack.sh

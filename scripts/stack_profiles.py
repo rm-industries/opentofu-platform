@@ -12,14 +12,18 @@ from pathlib import Path
 from plan_rendering import FIELDS, GITHUB_FIELDS, HOSTING_RENDERERS, ZONE_RENDERERS
 
 
-# The client repository's configuration, beside its stack registry. OPENTOFU_CLIENT_CONFIG overrides the path.
-DEFAULT_CLIENT_CONFIG = Path(__file__).resolve().parents[1] / "opentofu-client.json"
+def client_config_path():
+    """The client repository's configuration, beside its stack registry in OPENTOFU_CLIENT_ROOT or the working
+    directory. OPENTOFU_CLIENT_CONFIG overrides the path."""
+    if os.environ.get("OPENTOFU_CLIENT_CONFIG"):
+        return Path(os.environ["OPENTOFU_CLIENT_CONFIG"])
+    return Path(os.environ.get("OPENTOFU_CLIENT_ROOT") or ".") / "opentofu-client.json"
 
 
 def client_config():
     """The client's zone and website names, each None when unset. An unset name's resources are owned by no
     profile."""
-    path = Path(os.environ.get("OPENTOFU_CLIENT_CONFIG") or DEFAULT_CLIENT_CONFIG)
+    path = client_config_path()
     try:
         config = json.loads(path.read_text())
     except FileNotFoundError:

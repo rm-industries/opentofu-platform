@@ -1,0 +1,61 @@
+name: OpenTofu PR preview
+
+# Previews each eligible same-repository PR against main. A client calls it from its own
+# .github/workflows/opentofu-preview.yml on pull_request_target to main and on push to main. Merge approval
+# expects that caller path. Fork PRs are never previewed.
+on:
+  workflow_call:
+    secrets:
+      OP_SERVICE_ACCOUNT_TOKEN:
+        description: >-
+          The 1Password service-account token. An environment secret of the same name on tofu-plan takes
+          precedence in the job that uses that environment.
+        required: false
+
+permissions: {}
+
+jobs:
+  select-prs:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      matrix: ${{ steps.prs.outputs.matrix }}
+      any: ${{ steps.prs.outputs.any }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The platform's scripts.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: rm-industries/opentofu-platform
+          path: .opentofu-platform
+          persist-credentials: false
+      - name: Select PRs for preview refresh
+        id: prs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .opentofu-platform/.github/ci/preview.py targets
+
+  preview:
+    needs: select-prs
+    if: needs.select-prs.outputs.any == 'true'
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.select-prs.outputs.matrix) }}
+    concurrency:
+      group: opentofu-preview-pr-${{ matrix.number }}
+      queue: max
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+      pull-requests: write
+    uses: ./.github/workflows/opentofu-preview-pr.yml
+    secrets:
+      OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
+    with:
+      pr_number: ${{ matrix.number }}

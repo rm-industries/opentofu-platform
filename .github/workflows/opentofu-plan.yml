@@ -1,0 +1,80 @@
+name: OpenTofu plan
+
+# Plans every registered stack, or one, on the client's main branch. A client calls it from its own
+# .github/workflows/opentofu-plan.yml on push to main and on workflow_dispatch. The reviewed-apply check
+# expects that caller path.
+on:
+  workflow_call:
+    inputs:
+      stack_id:
+        description: Registered stack ID (empty plans all stacks)
+        type: string
+        default: ""
+    secrets:
+      OP_SERVICE_ACCOUNT_TOKEN:
+        description: >-
+          The 1Password service-account token. An environment secret of the same name on tofu-plan or tofu-apply
+          takes precedence in the jobs that use that environment.
+        required: false
+    outputs:
+      matrix:
+        description: The selected stacks, as a JSON matrix
+        value: ${{ jobs.select.outputs.matrix }}
+      count:
+        description: The number of selected stacks
+        value: ${{ jobs.select.outputs.count }}
+
+permissions: {}
+
+jobs:
+  select:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      matrix: ${{ steps.stacks.outputs.matrix }}
+      count: ${{ steps.stacks.outputs.count }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The platform's scripts.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: rm-industries/opentofu-platform
+          path: .opentofu-platform
+          persist-credentials: false
+      - name: Resolve registered stacks
+        id: stacks
+        env:
+          REQUESTED_STACK: ${{ inputs.stack_id }}
+        run: python3 .opentofu-platform/.github/ci/stacks.py "$REQUESTED_STACK"
+
+  stack:
+    needs: select
+    # The registry is empty until the first stack is registered. Skip the matrix instead of failing.
+    if: needs.select.outputs.count != '0'
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.select.outputs.matrix) }}
+    concurrency:
+      group: ${{ matrix.state_group }}
+      cancel-in-progress: false
+      queue: max
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+      pull-requests: read
+    uses: ./.github/workflows/opentofu-plan-stack.yml
+    secrets:
+      OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
+    with:
+      stack_id: ${{ matrix.id }}
+      root: ${{ matrix.root }}
+      state_identity: ${{ matrix.state_identity }}
+      credential_profile: ${{ matrix.credential_profile }}
+      plan_environment: ${{ matrix.plan_environment }}
+      apply_environment: ${{ matrix.apply_environment }}

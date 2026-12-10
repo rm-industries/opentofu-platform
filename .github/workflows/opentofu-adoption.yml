@@ -1,0 +1,102 @@
+name: OpenTofu adoption
+
+# Imports a stack's reviewed imports.txt and verifies a zero-change plan. A client calls it from a
+# workflow_dispatch workflow on main.
+on:
+  workflow_call:
+    inputs:
+      stack_id:
+        description: Registered stack ID with a reviewed imports.txt manifest
+        type: string
+        required: true
+      operation:
+        description: Verify the plan (plan) or import and verify (import)
+        type: string
+        default: plan
+    secrets:
+      OP_SERVICE_ACCOUNT_TOKEN:
+        description: >-
+          The 1Password service-account token. An environment secret of the same name on tofu-plan takes
+          precedence in the job that uses that environment.
+        required: false
+
+permissions: {}
+
+jobs:
+  select:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      root: ${{ steps.stacks.outputs.root }}
+      state_group: ${{ steps.stacks.outputs.state_group }}
+      plan_environment: ${{ steps.stacks.outputs.plan_environment }}
+      credential_profile: ${{ steps.stacks.outputs.credential_profile }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The platform's scripts.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: rm-industries/opentofu-platform
+          path: .opentofu-platform
+          persist-credentials: false
+      - name: Resolve registered stacks
+        id: stacks
+        env:
+          REQUESTED_STACK: ${{ inputs.stack_id }}
+        run: |
+          test -n "$REQUESTED_STACK" || { echo 'Enter a registered stack ID.' >&2; exit 1; }
+          python3 .opentofu-platform/.github/ci/stacks.py "$REQUESTED_STACK"
+
+  adopt:
+    needs: select
+    concurrency:
+      group: ${{ needs.select.outputs.state_group }}
+      cancel-in-progress: false
+      queue: max
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: ${{ needs.select.outputs.plan_environment }}
+    env:
+      STACK_ID: ${{ inputs.stack_id }}
+      STACK_DIR: ${{ needs.select.outputs.root }}
+      CREDENTIAL_PROFILE: ${{ needs.select.outputs.credential_profile }}
+      TF_IN_AUTOMATION: "true"
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The platform's scripts.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: rm-industries/opentofu-platform
+          path: .opentofu-platform
+          persist-credentials: false
+      - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
+        with:
+          tofu_version_file: .opentofu-version
+          tofu_wrapper: false
+      - name: Install 1Password CLI for Environment access
+        if: vars.OPENTOFU_CREDENTIAL_SOURCE == 'onepassword-service-account'
+        uses: 1Password/install-cli-action@1a3160d5e9de1ae0803eaa08a88746f5ae3daa50 # v4.1.0
+        with:
+          version: '2.42.0'
+      - name: Import and verify zero changes
+        shell: bash
+        env:
+          R2_STATE_ENDPOINT: ${{ vars.R2_STATE_ENDPOINT }}
+          R2_STATE_REGION: ${{ vars.R2_STATE_REGION }}
+          TF_VAR_cloudflare_account_id: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          ORGANIZATION_BILLING_EMAIL: ${{ vars.ORGANIZATION_BILLING_EMAIL }}
+          TF_VAR_cloudflare_zone_id: ${{ vars.CLOUDFLARE_ZONE_ID }}
+          OPERATION: ${{ inputs.operation }}
+          CREDENTIAL_SOURCE: ${{ vars.OPENTOFU_CREDENTIAL_SOURCE }}
+          OP_ENVIRONMENT_ID: ${{ vars.OP_ENVIRONMENT_ID }}
+          OP_SERVICE_ACCOUNT_TOKEN: ${{ vars.OPENTOFU_CREDENTIAL_SOURCE == 'onepassword-service-account' && secrets.OP_SERVICE_ACCOUNT_TOKEN || '' }}
+        run: bash .opentofu-platform/.github/ci/with-stack-credentials.sh read bash .opentofu-platform/.github/ci/adopt-stack.sh

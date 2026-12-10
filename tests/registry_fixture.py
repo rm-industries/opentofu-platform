@@ -52,7 +52,8 @@ def registered_stacks(test, registry=REGISTRY):
 
 
 def repository_copy(test, registry=REGISTRY):
-    """Copy the CI scripts into a temporary repository with this registry, for running them as commands."""
+    """Copy the CI scripts into a temporary repository with this registry, for running them as commands. The copy is
+    also the client root for the rest of the test, so the scripts it starts read this registry."""
     directory = tempfile.TemporaryDirectory()
     test.addCleanup(directory.cleanup)
     repository = Path(directory.name).resolve() / "repository"
@@ -61,4 +62,7 @@ def repository_copy(test, registry=REGISTRY):
     (repository / "opentofu-stacks.json").write_text(json.dumps(registry))
     for entry in registry.values():
         (repository / entry["root"]).mkdir(parents=True, exist_ok=True)
+    patcher = patch.dict(os.environ, {"OPENTOFU_CLIENT_ROOT": str(repository)})
+    patcher.start()
+    test.addCleanup(patcher.stop)
     return repository

@@ -1,0 +1,159 @@
+name: Preview OpenTofu stacks for one PR
+
+on:
+  workflow_call:
+    inputs:
+      pr_number:
+        required: true
+        type: number
+    secrets:
+      OP_SERVICE_ACCOUNT_TOKEN:
+        required: false
+
+permissions: {}
+
+env:
+  PR_NUMBER: ${{ inputs.pr_number }}
+
+jobs:
+  gate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: write
+    outputs:
+      head: ${{ steps.pr.outputs.head }}
+      base: ${{ steps.pr.outputs.base }}
+      merge: ${{ steps.pr.outputs.merge }}
+      matrix: ${{ steps.pr.outputs.matrix }}
+      count: ${{ steps.pr.outputs.count }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The platform's scripts.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: rm-industries/opentofu-platform
+          path: .opentofu-platform
+          persist-credentials: false
+      # Selects main's stacks plus stacks that are new in the verified test merge registry.
+      # Existing stacks always use main's entry, and credential profiles always come from the platform.
+      - name: Check the live PR, expire stale evidence and select stacks
+        id: pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .opentofu-platform/.github/ci/preview.py select
+
+  plan:
+    needs: gate
+    # No stack may be selected, for example before the first registration. Skip the matrix instead of failing.
+    if: needs.gate.outputs.head != '' && needs.gate.outputs.count != '0'
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.gate.outputs.matrix) }}
+    concurrency:
+      group: ${{ matrix.state_group }}
+      cancel-in-progress: false
+      queue: max
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: ${{ matrix.plan_environment }}
+    env:
+      PREVIEW_HEAD: ${{ needs.gate.outputs.head }}
+      PREVIEW_BASE: ${{ needs.gate.outputs.base }}
+      PREVIEW_MERGE: ${{ needs.gate.outputs.merge }}
+      STACK_ID: ${{ matrix.id }}
+      STACK_ROOT: ${{ matrix.root }}
+      CREDENTIAL_PROFILE: ${{ matrix.credential_profile }}
+      # The registry and client configuration come from main, never from the proposed test merge.
+      OPENTOFU_CLIENT_ROOT: trusted
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: trusted
+          persist-credentials: false
+      # The platform's scripts.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: rm-industries/opentofu-platform
+          path: .opentofu-platform
+          persist-credentials: false
+      - name: Recheck eligibility before fetching the test merge
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .opentofu-platform/.github/ci/preview.py recheck
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.gate.outputs.merge }}
+          fetch-depth: 2
+          path: proposed
+          persist-credentials: false
+      - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
+        with:
+          tofu_version_file: trusted/.opentofu-version
+          tofu_wrapper: false
+      - name: Recheck eligibility immediately before planning
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 .opentofu-platform/.github/ci/preview.py verify-merge proposed
+          python3 .opentofu-platform/.github/ci/preview.py recheck
+      - name: Install 1Password CLI for Environment access
+        if: vars.OPENTOFU_CREDENTIAL_SOURCE == 'onepassword-service-account'
+        uses: 1Password/install-cli-action@1a3160d5e9de1ae0803eaa08a88746f5ae3daa50 # v4.1.0
+        with:
+          version: '2.42.0'
+      - name: Plan privately and render the sanitized result
+        env:
+          R2_STATE_ENDPOINT: ${{ vars.R2_STATE_ENDPOINT }}
+          R2_STATE_REGION: ${{ vars.R2_STATE_REGION }}
+          TF_VAR_cloudflare_account_id: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          ORGANIZATION_BILLING_EMAIL: ${{ vars.ORGANIZATION_BILLING_EMAIL }}
+          TF_VAR_cloudflare_zone_id: ${{ vars.CLOUDFLARE_ZONE_ID }}
+          CREDENTIAL_SOURCE: ${{ vars.OPENTOFU_CREDENTIAL_SOURCE }}
+          OP_SERVICE_ACCOUNT_TOKEN: ${{ vars.OPENTOFU_CREDENTIAL_SOURCE == 'onepassword-service-account' && secrets.OP_SERVICE_ACCOUNT_TOKEN || '' }}
+          OP_ENVIRONMENT_ID: ${{ vars.OP_ENVIRONMENT_ID }}
+        run: bash .opentofu-platform/.github/ci/with-stack-credentials.sh read bash .opentofu-platform/.github/ci/preview-stack.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: preview-${{ inputs.pr_number }}-${{ github.run_attempt }}-${{ matrix.id }}
+          path: ${{ runner.temp }}/preview.json
+          retention-days: 1
+          if-no-files-found: error
+
+  comment:
+    needs: [gate, plan]
+    if: ${{ !cancelled() && needs.gate.outputs.head != '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      PREVIEW_HEAD: ${{ needs.gate.outputs.head }}
+      PREVIEW_BASE: ${{ needs.gate.outputs.base }}
+      PREVIEW_MERGE: ${{ needs.gate.outputs.merge }}
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The platform's scripts.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: rm-industries/opentofu-platform
+          path: .opentofu-platform
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: preview-${{ inputs.pr_number }}-${{ github.run_attempt }}-*
+          path: ${{ runner.temp }}/preview
+      - name: Update the PR preview comment
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .opentofu-platform/.github/ci/preview.py publish "$RUNNER_TEMP/preview"

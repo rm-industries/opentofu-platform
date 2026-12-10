@@ -3,4 +3,7 @@
 # step summary. Usage: approve-merge.sh PROVENANCE_JSON
 set -euo pipefail
 
-python3 .github/ci/merge_approval.py "$1" | tee -a "$GITHUB_STEP_SUMMARY"
+# The platform checkout holding this script. The working directory is the client repository.
+platform=$(cd "$(dirname "$0")/../.." && pwd -P)
+
+python3 "$platform/.github/ci/merge_approval.py" "$1" | tee -a "$GITHUB_STEP_SUMMARY"

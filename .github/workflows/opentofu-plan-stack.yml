@@ -1,0 +1,123 @@
+name: Plan one OpenTofu stack
+
+on:
+  workflow_call:
+    inputs:
+      stack_id:
+        required: true
+        type: string
+      root:
+        required: true
+        type: string
+      state_identity:
+        required: true
+        type: string
+      credential_profile:
+        required: true
+        type: string
+      plan_environment:
+        required: true
+        type: string
+      apply_environment:
+        required: true
+        type: string
+    secrets:
+      OP_SERVICE_ACCOUNT_TOKEN:
+        required: false
+
+permissions: {}
+
+jobs:
+  plan:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    name: Plan ${{ inputs.stack_id }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: ${{ inputs.plan_environment }}
+    env:
+      STACK_ID: ${{ inputs.stack_id }}
+      STACK_ROOT: ${{ inputs.root }}
+      STATE_IDENTITY: ${{ inputs.state_identity }}
+      CREDENTIAL_PROFILE: ${{ inputs.credential_profile }}
+    outputs:
+      authorized: ${{ steps.approval.outputs.authorized }}
+      artifact_id: ${{ steps.saved-plan.outputs.artifact-id }}
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The platform's scripts.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: rm-industries/opentofu-platform
+          path: .opentofu-platform
+          persist-credentials: false
+      - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
+        with:
+          tofu_version_file: .opentofu-version
+          tofu_wrapper: false
+      - name: Confirm the plan is for current main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .opentofu-platform/.github/ci/deployment.py current-main
+      - name: Install 1Password CLI for Environment access
+        if: vars.OPENTOFU_CREDENTIAL_SOURCE == 'onepassword-service-account'
+        uses: 1Password/install-cli-action@1a3160d5e9de1ae0803eaa08a88746f5ae3daa50 # v4.1.0
+        with:
+          version: '2.42.0'
+      - name: Generate an encrypted saved plan and sanitized summary
+        id: plan
+        env:
+          R2_STATE_ENDPOINT: ${{ vars.R2_STATE_ENDPOINT }}
+          R2_STATE_REGION: ${{ vars.R2_STATE_REGION }}
+          TF_VAR_cloudflare_account_id: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          ORGANIZATION_BILLING_EMAIL: ${{ vars.ORGANIZATION_BILLING_EMAIL }}
+          TF_VAR_cloudflare_zone_id: ${{ vars.CLOUDFLARE_ZONE_ID }}
+          CREDENTIAL_SOURCE: ${{ vars.OPENTOFU_CREDENTIAL_SOURCE }}
+          OP_SERVICE_ACCOUNT_TOKEN: ${{ vars.OPENTOFU_CREDENTIAL_SOURCE == 'onepassword-service-account' && secrets.OP_SERVICE_ACCOUNT_TOKEN || '' }}
+          OP_ENVIRONMENT_ID: ${{ vars.OP_ENVIRONMENT_ID }}
+        run: bash .opentofu-platform/.github/ci/with-stack-credentials.sh read bash .opentofu-platform/.github/ci/generate-stack-plan.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: saved-plan
+        with:
+          name: ${{ inputs.stack_id }}-plan-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/stack-plan
+          retention-days: 1
+          if-no-files-found: error
+      - name: Check whether the merged PR authorizes this plan
+        id: approval
+        if: github.event_name == 'push' && (steps.plan.outputs.policy == 'routine' || steps.plan.outputs.policy == 'delete' || steps.plan.outputs.policy == 'repository-risk')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .opentofu-platform/.github/ci/approve-merge.sh "$RUNNER_TEMP/stack-plan/provenance.json"
+      - name: Record the plan and artifact IDs for manual apply
+        if: steps.plan.outputs.policy == 'routine' || steps.plan.outputs.policy == 'delete'
+        env:
+          ARTIFACT_ID: ${{ steps.saved-plan.outputs.artifact-id }}
+        run: |
+          printf '\nStack ID `%s` · Plan run ID `%s` · Artifact ID `%s`\n' "$STACK_ID" "$GITHUB_RUN_ID" "$ARTIFACT_ID" >> "$GITHUB_STEP_SUMMARY"
+
+  apply:
+    needs: plan
+    if: github.event_name == 'push' && needs.plan.outputs.authorized == 'true'
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+      pull-requests: read
+    uses: ./.github/workflows/opentofu-apply-stack.yml
+    secrets:
+      OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
+    with:
+      stack_id: ${{ inputs.stack_id }}
+      root: ${{ inputs.root }}
+      state_identity: ${{ inputs.state_identity }}
+      credential_profile: ${{ inputs.credential_profile }}
+      plan_environment: ${{ inputs.plan_environment }}
+      apply_environment: ${{ inputs.apply_environment }}
+      plan_run_id: ${{ github.run_id }}
+      plan_artifact_id: ${{ needs.plan.outputs.artifact_id }}
