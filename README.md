@@ -144,7 +144,7 @@ Each caller job grants exactly what the called jobs ask for. A job never gets mo
 
 Every job runs only from `main`. The preview plans each eligible same-repository PR's test merge with the plan credentials, and reads the registry and client configuration from `main`.
 
-Fork PRs are never previewed or planned, because client repositories are public and a plan reads credentials. When a fork PR is opened or reopened, the preview workflow comments to say so. That job has no environment and no secrets, holds only `pull-requests: write`, and checks out nothing, so no PR code runs. A maintainer can push the change to a branch in the repository to get a preview.
+Fork PRs are never previewed or planned, because client repositories are public and a plan reads credentials. When a fork PR is opened, the preview workflow comments to say so, and reopening the PR updates that same comment rather than adding another. That job has no environment and no secrets, holds only `pull-requests: write`, and checks out nothing, so no PR code runs. A maintainer can push the change to a branch in the repository to get a preview.
 
 ### Land the policy change first
 

@@ -167,7 +167,7 @@ class SampleClientPullRequest(SampleClientHarness):
         self.merge, self.tree = git("rev-parse", "HEAD"), git("rev-parse", "HEAD^{tree}")
         self.origin = origin
 
-    def preview(self, head_repository_id=321, action="opened"):
+    def preview(self, head_repository_id=321, action="opened", comments=()):
         harness = self.last_harness = self.harness("pull_request_target", sha=self.base)
         if getattr(self, "website_plan", None):
             harness.plans[WEBSITE_ROOT] = self.website_plan
@@ -183,7 +183,7 @@ class SampleClientPullRequest(SampleClientHarness):
             f"repos/{REPOSITORY}/pulls/12": pull,
             f"repos/{REPOSITORY}/git/ref/heads/main": {"object": {"sha": self.base}},
             f"repos/{REPOSITORY}/collaborators/example-dev/permission": {"user": {"id": 501}, "permission": "write"},
-            f"repos/{REPOSITORY}/issues/12/comments": [[]],
+            f"repos/{REPOSITORY}/issues/12/comments": [list(comments)],
             f"repos/{REPOSITORY}/pulls/12/files?per_page=100": [self.files],
             f"repos/{REPOSITORY}/git/commits/{self.merge}": {
                 "parents": [{"sha": self.base}, {"sha": self.head}], "tree": {"sha": self.tree}},
@@ -254,6 +254,25 @@ class SampleClientPreviewTest(SampleClientPullRequest):
         self.assertIn("No OpenTofu preview or plan runs for pull requests from forks", body)
         notice = [job for job in harness.jobs if job[:2] == ("opentofu-preview.yml", "fork-notice")]
         self.assertEqual(notice, [("opentofu-preview.yml", "fork-notice", None, {})])
+
+    def test_a_reopened_fork_pr_updates_the_existing_notice_instead_of_posting_another(self):
+        notice = self.preview(head_repository_id=999).log("gh")[0][4].split("=", 1)[1]
+        self.assertTrue(notice.startswith("<!-- opentofu-fork-notice -->\n"))
+        bot = {"login": "github-actions[bot]", "id": 41898282, "type": "Bot"}
+        comments = [
+            # Someone quoting the marker is not the notice.
+            {"id": 7, "user": USER, "body": notice},
+            {"id": 8, "user": bot, "body": notice},
+        ]
+        writes = self.preview(head_repository_id=999, action="reopened", comments=comments).log("gh")
+        self.assertEqual([write[:3] for write in writes],
+                         [[f"repos/{REPOSITORY}/issues/comments/8", "--method", "PATCH"]])
+        self.assertEqual(writes[0][4].split("=", 1)[1], notice)
+
+    def test_a_reopened_fork_pr_without_a_notice_gets_one(self):
+        writes = self.preview(head_repository_id=999, action="reopened").log("gh")
+        self.assertEqual([write[:3] for write in writes],
+                         [[f"repos/{REPOSITORY}/issues/12/comments", "--method", "POST"]])
 
     def test_a_fork_pr_is_noted_once_not_on_every_push(self):
         harness = self.preview(head_repository_id=999, action="synchronize")

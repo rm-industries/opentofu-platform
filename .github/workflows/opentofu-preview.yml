@@ -78,9 +78,29 @@ jobs:
             No OpenTofu preview or plan runs for pull requests from forks. Previews and plans read
             infrastructure credentials, and this repository is public, so they run only for branches in this
             repository. A maintainer can push the change to a branch here to get a preview.
+          # Marks the notice, so a reopened PR updates it instead of getting a second one.
+          MARKER: <!-- opentofu-fork-notice -->
         run: |
           [[ "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]]
-          gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" --method POST --raw-field "body=$NOTICE" > /dev/null
+          body="$MARKER"$'\n'"$NOTICE"
+          comments="repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments"
+          # Only the automation's own notice counts, not a comment that quotes the marker.
+          id=$(gh api "$comments" --paginate --slurp | python3 -c '
+          import json, sys
+          marker = sys.argv[1] + "\n"
+          bot = {"login": "github-actions[bot]", "type": "Bot", "id": 41898282}
+          ids = [
+              comment["id"] for page in json.load(sys.stdin) for comment in page
+              if {key: comment["user"].get(key) for key in bot} == bot and comment["body"].startswith(marker)
+          ]
+          print(ids[0] if ids else "")
+          ' "$MARKER")
+          if [[ -n "$id" ]]; then
+            [[ "$id" =~ ^[1-9][0-9]*$ ]]
+            gh api "repos/$GITHUB_REPOSITORY/issues/comments/$id" --method PATCH --raw-field "body=$body" > /dev/null
+          else
+            gh api "$comments" --method POST --raw-field "body=$body" > /dev/null
+          fi
 
   select-prs:
     needs: platform
