@@ -1,6 +1,7 @@
 """Point the stack registry at a temporary fixture for policy tests, in process or in a copied repository."""
 
 import json
+import os
 from pathlib import Path
 import shutil
 import sys
@@ -11,6 +12,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / ".github/ci"))
 sys.path.insert(0, str(ROOT / "scripts"))
 import stacks  # noqa: E402
+
+# The neutral client the policy tests run as, for in-process checks and the scripts they start.
+CLIENT_CONFIG = ROOT / "tests/fixtures/opentofu-client.json"
+os.environ.setdefault("OPENTOFU_CLIENT_CONFIG", str(CLIENT_CONFIG))
 
 ZONE_STACK = "example-zone"
 REPOSITORIES_STACK = "github-repositories"

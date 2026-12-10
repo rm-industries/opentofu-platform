@@ -5,13 +5,40 @@ policy, the reviewed apply check, the post-merge plan summary, the PR preview an
 """
 
 from collections import namedtuple
+import json
+import os
+from pathlib import Path
 
 from plan_rendering import FIELDS, GITHUB_FIELDS, HOSTING_RENDERERS, ZONE_RENDERERS
 
 
-ZONE_NAME = "example.com"
-WEBSITE_REPOSITORY = "example-org.github.io"
-PAGES_PROJECT = "example-site"
+# The client repository's configuration, beside its stack registry. OPENTOFU_CLIENT_CONFIG overrides the path.
+DEFAULT_CLIENT_CONFIG = Path(__file__).resolve().parents[1] / "opentofu-client.json"
+
+
+def client_config():
+    """The client's zone and website names, each None when unset. An unset name's resources are owned by no
+    profile."""
+    path = Path(os.environ.get("OPENTOFU_CLIENT_CONFIG") or DEFAULT_CLIENT_CONFIG)
+    try:
+        config = json.loads(path.read_text())
+    except FileNotFoundError:
+        config = {}
+    website = config.get("website", {}) if isinstance(config, dict) else None
+    if not (
+        isinstance(config, dict) and isinstance(config.get("zone", ""), str) and isinstance(website, dict)
+        and all(isinstance(website.get(key, ""), str) for key in ("repository", "pages_project"))
+    ):
+        raise ValueError(f"{path}: zone, website.repository and website.pages_project must be strings.")
+    return {"zone": config.get("zone"), "repository": website.get("repository"),
+            "pages_project": website.get("pages_project")}
+
+
+def zone_hosts(*prefixes):
+    """The zone's apex and the given hosts in it, or nothing without a configured zone."""
+    zone = client_config()["zone"]
+    return set() if zone is None else {zone, *(f"{prefix}.{zone}" for prefix in prefixes)}
+
 
 GITHUB_APPLY_BLOCK = (
     "GitHub apply, for repositories or organization settings, requires a supported change and a matching merged "
@@ -42,13 +69,20 @@ ZONE_OWNED = (
     Owned("cloudflare_zone_setting", lambda values, plan: True),
     # The email records: SPF and null MX at the apex, and DMARC.
     Owned("cloudflare_dns_record", lambda values, plan: (
-        values.get("type") in {"TXT", "MX"} and values.get("name") in {ZONE_NAME, f"_dmarc.{ZONE_NAME}"}
+        values.get("type") in {"TXT", "MX"} and values.get("name") in zone_hosts("_dmarc")
     )),
 )
 
 
 def website_environment(values, plan):
-    return values.get("repository") == WEBSITE_REPOSITORY and values.get("environment") == "production"
+    repository = client_config()["repository"]
+    return repository is not None and values.get("repository") == repository and values.get("environment") == "production"
+
+
+def pages_project(name):
+    """Whether the name is the configured Pages project."""
+    project = client_config()["pages_project"]
+    return project is not None and name == project
 
 
 # The proxied documentation address (RFC 5737) a redirect-only host points at.
@@ -56,14 +90,14 @@ REDIRECT_PLACEHOLDER = "192.0.2.1"
 
 
 def website_record(values, plan):
-    return values.get("name") in {ZONE_NAME, f"www.{ZONE_NAME}"} and (
+    return values.get("name") in zone_hosts("www") and (
         values.get("type") == "CNAME" or values.get("type") == "A" and values.get("content") == REDIRECT_PLACEHOLDER
     )
 
 
 HOSTING_OWNED = (
-    Owned("cloudflare_pages_project", lambda values, plan: values.get("name") == PAGES_PROJECT),
-    Owned("cloudflare_pages_domain", lambda values, plan: values.get("project_name") == PAGES_PROJECT),
+    Owned("cloudflare_pages_project", lambda values, plan: pages_project(values.get("name"))),
+    Owned("cloudflare_pages_domain", lambda values, plan: pages_project(values.get("project_name"))),
     Owned("cloudflare_account_token", lambda values, plan: set_to_variable(values, "account_id", plan, "cloudflare_account_id")),
     # The website hosts, www and the apex: a CNAME to the Pages project, or the redirect-only placeholder A.
     Owned("cloudflare_dns_record", website_record),
@@ -91,7 +125,7 @@ HOSTING_UNKNOWN_BINDINGS = (
     # The Pages project's pages.dev hostname, which the website host's CNAME points at.
     UnknownBinding(
         "cloudflare_dns_record", "registry.opentofu.org/cloudflare/cloudflare",
-        lambda values: values.get("type") == "CNAME" and values.get("name") in {ZONE_NAME, f"www.{ZONE_NAME}"},
+        lambda values: values.get("type") == "CNAME" and values.get("name") in zone_hosts("www"),
         "content", "cloudflare_pages_project", "subdomain",
     ),
 )

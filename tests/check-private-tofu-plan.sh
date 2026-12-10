@@ -17,6 +17,8 @@ mkdir "$fixture/config" "$fixture/private"
 mkdir -p "$fixture/repository/.github" "$fixture/repository/stacks/fixture"
 cp -R .github/ci "$fixture/repository/.github/ci"
 cp -R scripts "$fixture/repository/scripts"
+cp tests/fixtures/opentofu-client.json "$fixture/repository/opentofu-client.json"
+unset OPENTOFU_CLIENT_CONFIG
 cat > "$fixture/repository/opentofu-stacks.json" <<'EOF'
 {
   "fixture-zone": {
