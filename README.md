@@ -246,6 +246,7 @@ A minimal manifest holds only the required fields. Every other name is derived f
 | `pages_project` | no | `<organization>` | A Cloudflare Pages project name. |
 | `infrastructure_repository` | no | `infrastructure` | A GitHub repository name in the organization. |
 | `cloudflare_tokens.state`, `.read`, `.write` | no | `<CODE> OpenTofu state`, `<CODE> OpenTofu read`, `<CODE> OpenTofu write` | The Cloudflare API token names the wizard tells you to use. |
+| `cloudflare_tokens.website` | no | `<organization> website Pages deploy` | The name of the website deploy token OpenTofu creates. |
 | `authorization` | yes | | `"missing"`, or `{approver, date, scope, agreement_link}`: `date` is `YYYY-MM-DD` and `agreement_link` is an `https://` link. |
 | `quicken_customer` | no | none | Non-empty. |
 

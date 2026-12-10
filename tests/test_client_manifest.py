@@ -111,7 +111,11 @@ class ValidateTest(unittest.TestCase):
                     "infrastructure_repository: must be a GitHub repository name (1 to 100 of A-Z, a-z, 0-9, ., _ and -)",
                 ])
 
-    def test_cloudflare_tokens_name_state_read_and_write(self):
+    def test_the_website_deploy_token_defaults_to_the_organization(self):
+        self.assertEqual(client_manifest.resolve(minimal())["cloudflare_tokens"]["website"],
+                         "example-org website Pages deploy")
+
+    def test_cloudflare_tokens_name_state_read_write_and_website(self):
         manifest = complete()
         manifest["cloudflare_tokens"] = {"admin": "EX OpenTofu admin", "read": ""}
         self.assertEqual(client_manifest.validate(manifest), [
@@ -171,7 +175,8 @@ class ResolveTest(unittest.TestCase):
         self.assertEqual(resolved["pages_project"], "example-site")
         self.assertEqual(resolved["infrastructure_repository"], "platform-config")
         self.assertEqual(resolved["cloudflare_tokens"],
-                         {"state": "EX OpenTofu state", "read": "EX planning token", "write": "EX OpenTofu write"})
+                         {"state": "EX OpenTofu state", "read": "EX planning token", "write": "EX OpenTofu write",
+                          "website": "example-org website Pages deploy"})
         self.assertEqual(resolved["onepassword"]["vault"], "Example Vault")
         self.assertEqual(resolved["onepassword"]["environments"], {"plan": "EX CI - Plan", "deploy": "EX CI - Apply"})
         self.assertEqual(resolved["github_apps"], {"plan": "EX Infra Plan", "deploy": "EX OpenTofu Deploy"})
