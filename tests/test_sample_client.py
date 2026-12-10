@@ -368,6 +368,13 @@ class SampleClientCallerTest(unittest.TestCase):
                          [("github-actions", "/")])
         self.assertIn(f"```yaml\n{text}```", (ROOT / "README.md").read_text())
 
+    def test_the_example_callers_and_the_readme_pin_one_tag(self):
+        pin = r"rm-industries/opentofu-platform/\.github/workflows/opentofu-[a-z]+\.yml@(\S+)"
+        tags = {path.name: re.findall(pin, path.read_text()) for path in sorted(CALLERS.glob("opentofu-*.yml"))}
+        tags["README.md"] = re.findall(pin, (ROOT / "README.md").read_text())
+        self.assertEqual({tag for found in tags.values() for tag in found}, {Harness.DEFAULT_TAG}, tags)
+        self.assertTrue(all(tags.values()), tags)
+
     def test_a_caller_must_pin_the_platform_tag_and_grant_what_the_workflow_needs(self):
         harness = Harness(self, CLIENT, github("workflow_dispatch"), VARIABLES, ENVIRONMENTS, tag="v9.9.9")
         with self.assertRaisesRegex(WorkflowError, "at v9.9.9"):
@@ -375,7 +382,7 @@ class SampleClientCallerTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             caller = Path(directory, "caller.yml")
             caller.write_text((CALLERS / "opentofu-plan.yml").read_text().replace("      id-token: write\n", ""))
-            harness.tag = "v0.1.0"
+            harness.tag = Harness.DEFAULT_TAG
             with self.assertRaisesRegex(WorkflowError, "must grant id-token: write"):
                 harness.call(caller, "plan")
 

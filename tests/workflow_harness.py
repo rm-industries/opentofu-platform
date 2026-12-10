@@ -209,7 +209,10 @@ class _TokenHandler(BaseHTTPRequestHandler):
 
 
 class Harness:
-    def __init__(self, test, client, github, variables, environments, tag="v0.1.0"):
+    # The tag the example callers pin. A release bumps it with them, in the commit it tags.
+    DEFAULT_TAG = "v0.5.0"
+
+    def __init__(self, test, client, github, variables, environments, tag=DEFAULT_TAG):
         """`environments` maps each GitHub environment to its `vars` and `secrets`."""
         directory = tempfile.TemporaryDirectory()
         test.addCleanup(directory.cleanup)

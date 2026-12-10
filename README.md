@@ -48,7 +48,7 @@ jobs:
       contents: read
       id-token: write
       pull-requests: read
-    uses: rm-industries/opentofu-platform/.github/workflows/opentofu-plan.yml@v0.1.0
+    uses: rm-industries/opentofu-platform/.github/workflows/opentofu-plan.yml@v0.5.0
     secrets:
       OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
     with:
@@ -59,13 +59,13 @@ The plan, apply and preview workflows call `opentofu-plan-stack.yml`, `opentofu-
 
 ### Pinning a tag
 
-Call every workflow at the same release tag, such as `@v0.1.0`, and upgrade all four callers together. A commit SHA works too.
+Call every workflow at the same release tag, such as `@v0.5.0`, and upgrade all four callers together. A commit SHA works too.
 
 The platform's scripts always come from the commit the workflow was called at. A reusable workflow can't see its own ref, so each one starts with a `platform` job. It reads the `job_workflow_ref` and `job_workflow_sha` claims from the job's OIDC token, and every other job checks out the platform at exactly that repository and commit, into `.opentofu-platform` beside the client checkout. The `platform` job holds only `id-token: write`, runs no client code and never prints the token. This is why every caller grants `id-token: write`.
 
 ### Upgrading
 
-A client upgrades by changing the tag in all four callers in one PR, for example `@v0.1.0` to `@v0.2.0`. Read the release notes first: a release can add an input, a variable or a permission the callers must grant, and the PR should make those changes too.
+A client upgrades by changing the tag in all four callers in one PR, for example `@v0.5.0` to `@v0.6.0`. Read the release notes first: a release can add an input, a variable or a permission the callers must grant, and the PR should make those changes too.
 
 What to check on the upgrade PR:
 
@@ -298,3 +298,5 @@ bash tests/check-private-tofu-plan.sh   # OpenTofu from .opentofu-version, and j
 This repository is public. Client repositories consume it, and nothing flows back, so fixtures use only `example.com`, `example-org` and `example-site`. CI fails on a real email address, and gitleaks scans every pull request. When code comes over from a client repository, run `tests/test_no_client_data.py` locally with `CLIENT_DATA_DENYLIST` set to that client's names and IDs.
 
 Pull requests must pass the **Formatting and OpenTofu**, **Unit tests**, **Sample client** and **Secret scanning** checks. The same checks run on every push to `main` and on every `v*` tag, so each release tag a client pins was validated as tagged.
+
+A release PR bumps the tag in the example callers, the README's caller snippet and `Harness.DEFAULT_TAG` to the tag it will get, and the tag goes on that PR's merge commit. The **Sample client** check fails if they disagree.
