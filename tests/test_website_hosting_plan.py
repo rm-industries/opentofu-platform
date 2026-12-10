@@ -753,7 +753,7 @@ class HostingReviewedApplyTest(unittest.TestCase):
         registered_stacks(self, {**REGISTRY, WEBSITE_STACK: WEBSITE_ENTRY})
 
     def saved_plan(self, data):
-        from post_merge_plan import write_artifact
+        from post_merge_plan import SAVE, classify
 
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
@@ -768,7 +768,7 @@ class HostingReviewedApplyTest(unittest.TestCase):
             "TF_VAR_shared_state_passphrase": "fixture-passphrase",
         }
         with patch.dict("os.environ", env), redirect_stdout(io.StringIO()) as summary:
-            write_artifact(private, artifact, "saved plan")
+            classify(private, SAVE, artifact)
         for secret in SECRETS:
             self.assertNotIn(secret, summary.getvalue())
         provenance = json.loads((artifact / "provenance.json").read_text())

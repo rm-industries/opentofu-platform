@@ -33,7 +33,7 @@ case "${1:-}" in
   --plan)
     private_dir=$2
     "$platform/scripts/run-private-tofu-plan.sh" "$STACK_ROOT" "$private_dir"
-    exec python3 "$platform/.github/ci/post_merge_plan.py" "$private_dir" "$private_dir/unused" 'local plan'
+    exec python3 "$platform/.github/ci/post_merge_plan.py" local "$private_dir"
     ;;
 esac
 

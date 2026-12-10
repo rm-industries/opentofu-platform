@@ -1,6 +1,15 @@
 #!/usr/bin/env python3
-"""Classify a freshly saved plan and write its sanitized operator summary."""
+"""Classify a freshly saved plan and write its sanitized operator summary.
 
+Usage: post_merge_plan.py MODE PRIVATE_DIR [ARTIFACT_DIR]
+
+- `save`: the post-merge saved plan. Writes the provenance and applicable plan to ARTIFACT_DIR, and the policy
+  output.
+- `verify`: the read-only check after an apply. Fails when the fresh plan has any difference. Writes nothing.
+- `local`: a plan on an operator's machine (scripts/local-plan.sh). Writes nothing.
+"""
+
+from dataclasses import dataclass
 import os
 from pathlib import Path
 import shutil
@@ -20,7 +29,24 @@ def output(name, value):
         print(f"{name}={value}", file=stream)
 
 
-def write_artifact(private_directory, artifact_directory, purpose):
+@dataclass(frozen=True)
+class Mode:
+    title: str
+    # The fresh plan must have no changes at all.
+    require_no_changes: bool = False
+    # Write the provenance and the applicable plan to the artifact directory, and the policy output.
+    saves_artifact: bool = False
+
+
+SAVE = Mode("saved plan", saves_artifact=True)
+VERIFY = Mode("verify", require_no_changes=True)
+LOCAL = Mode("local plan")
+MODES = {"save": SAVE, "verify": VERIFY, "local": LOCAL}
+
+
+def classify(private_directory, mode, artifact_directory=None):
+    if mode.saves_artifact != (artifact_directory is not None):
+        raise ValueError("Only a saved plan writes an artifact directory, and it needs one.")
     path = Path(private_directory, "plan.json")
     plan = read_plan(path)
     stack_id = os.environ["STACK_ID"]
@@ -29,10 +55,10 @@ def write_artifact(private_directory, artifact_directory, purpose):
     policy = rollout_policy(plan, profile)
     applicable = policy in {"routine", "delete", "repository-risk"}
 
-    if purpose == "verify" and policy != "no-changes":
+    if mode.require_no_changes and policy != "no-changes":
         raise PreviewError("Fresh read-only verification found differences.")
 
-    print(f"### OpenTofu {purpose} for `{stack_id}`\n")
+    print(f"### OpenTofu {mode.title} for `{stack_id}`\n")
     if applicable:
         print(render(path, "delete-plan" if policy in {"delete", "repository-risk"} else "plan", profile))
     elif policy in {"blocked", "no-changes"}:
@@ -56,7 +82,7 @@ def write_artifact(private_directory, artifact_directory, purpose):
         print("This plan requires explicit repository-risk opt-in in the matching PR.")
     elif policy == "delete":
         print(PROFILES[profile].delete_notice)
-    if purpose in {"verify", "local plan"}:
+    if not mode.saves_artifact:
         return
 
     # A zero-change or blocked plan still records that it observed newer state.
@@ -78,7 +104,10 @@ def write_artifact(private_directory, artifact_directory, purpose):
 
 if __name__ == "__main__":
     try:
-        write_artifact(*sys.argv[1:])
+        name, private, *artifact = sys.argv[1:]
+        if len(artifact) > 1:
+            raise ValueError("Usage: post_merge_plan.py MODE PRIVATE_DIR [ARTIFACT_DIR]")
+        classify(private, MODES[name], *artifact)
     except (DeploymentError, PreviewError) as error:
         sys.exit(str(error))
     except (KeyError, TypeError, ValueError, OSError):

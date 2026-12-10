@@ -7,4 +7,4 @@ platform=$(cd "$(dirname "$0")/../.." && pwd -P)
 private_dir=$(mktemp -d)
 trap 'rm -rf "$private_dir"' EXIT
 "$platform/scripts/run-private-tofu-plan.sh" "$STACK_ROOT" "$private_dir"
-python3 "$platform/.github/ci/post_merge_plan.py" "$private_dir" "$private_dir" verify | tee -a "$GITHUB_STEP_SUMMARY"
+python3 "$platform/.github/ci/post_merge_plan.py" verify "$private_dir" | tee -a "$GITHUB_STEP_SUMMARY"

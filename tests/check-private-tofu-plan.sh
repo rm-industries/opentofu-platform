@@ -122,8 +122,8 @@ env = {
 }
 (private / "plan.json").write_text(json.dumps(plan))
 artifact = fixture / "saved"
-runner = [sys.executable, str(fixture / "repository/.github/ci/post_merge_plan.py"), str(private)]
-summary = subprocess.check_output([*runner, str(artifact), "saved plan"], text=True, env=env)
+runner = [sys.executable, str(fixture / "repository/.github/ci/post_merge_plan.py"), "save", str(private)]
+summary = subprocess.check_output([*runner, str(artifact)], text=True, env=env)
 metadata = json.loads((artifact / "provenance.json").read_text())
 assert metadata["policy"] == "routine", "The real saved plan has routine OpenTofu changes."
 assert (artifact / "plan.tfplan").read_bytes() == binary
@@ -134,7 +134,7 @@ for actions in (["delete"], ["delete", "create"], ["create", "delete"]):
     record.update(actions=actions, after=None if actions == ["delete"] else after)
     (private / "plan.json").write_text(json.dumps(plan))
     artifact = fixture / ("policy-" + "-".join(actions))
-    summary = subprocess.check_output([*runner, str(artifact), "saved plan"], text=True, env=env)
+    summary = subprocess.check_output([*runner, str(artifact)], text=True, env=env)
     assert ("**Delete**" if actions == ["delete"] else "**Replace**") in summary
     assert "explicit confirmation" in summary
     assert json.loads((artifact / "provenance.json").read_text())["policy"] == "delete"
