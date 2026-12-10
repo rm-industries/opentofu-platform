@@ -21,7 +21,7 @@ A client repository calls four workflows. Copy the callers from [`examples/clien
 | Platform workflow | Caller file in the client | Caller triggers |
 | --- | --- | --- |
 | `opentofu-plan.yml` | `.github/workflows/opentofu-plan.yml` (required path) | `push` to `main`, `workflow_dispatch` |
-| `opentofu-preview.yml` | `.github/workflows/opentofu-preview.yml` (required path) | `pull_request_target` to `main` (`opened`, `reopened`, `synchronize`), `push` to `main` |
+| `opentofu-preview.yml` | `.github/workflows/opentofu-preview.yml` (required path) | `pull_request_target` to `main` (`opened`, `reopened`, `synchronize`, `edited`), `push` to `main` |
 | `opentofu-apply.yml` | any | `workflow_dispatch` |
 | `opentofu-adoption.yml` | any | `workflow_dispatch` |
 
@@ -156,7 +156,7 @@ A PR preview runs the workflows, platform tag and client configuration from `mai
 
 Merge the behaviour change in its own PR, then update the configuration PR. A PR that changes only one group is previewed as usual. A change to `opentofu-stacks.json` alone is neither: new stacks follow the registry's own rules. When GitHub can't list every changed file, or a changed workflow can't be read, the preview fails rather than guess.
 
-The preview caller doesn't run on title or body edits. The delete and repository-risk opt-ins are reviews and comments, so no gate reads the PR's text, and an edit shouldn't re-run a credentialed plan. A PR retargeted to `main` is previewed on its next push or the next push to `main`. Merge approval holds until a matching preview exists.
+The preview caller listens for `edited` so that a PR whose base changes is previewed again, for example when GitHub retargets a stacked PR to `main` after its base branch merges. An edit that changes only the title or body starts no plan: the delete and repository-risk opt-ins are reviews and comments, so no gate reads the PR's text. Merge approval holds until a matching preview exists.
 
 ### Planning locally
 

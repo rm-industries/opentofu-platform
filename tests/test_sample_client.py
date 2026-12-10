@@ -345,16 +345,15 @@ class SampleClientStackTest(unittest.TestCase):
 
 
 class SampleClientCallerTest(unittest.TestCase):
-    def test_the_preview_reruns_only_when_the_code_or_main_changes(self):
-        # Delete and repository-risk opt-ins live in reviews and comments, so no gate reads the PR's title or body.
-        # Editing either must not re-run a credentialed plan. A PR retargeted to main is previewed on its next push
-        # or the next push to main, and merge approval holds until then.
+    def test_the_preview_reruns_when_the_code_the_base_or_main_changes(self):
+        # `edited` re-previews a PR whose base changed, such as one GitHub retargets to main after its stacked base
+        # merges. `select` ignores an edit that changed only the title or body, which no gate reads.
         caller = load((CALLERS / "opentofu-preview.yml").read_text())
         self.assertEqual(caller["on"], {
-            "pull_request_target": {"branches": ["main"], "types": ["opened", "reopened", "synchronize"]},
+            "pull_request_target": {"branches": ["main"], "types": ["opened", "reopened", "synchronize", "edited"]},
             "push": {"branches": ["main"]},
         })
-        self.assertNotIn("edited", (ROOT / "README.md").read_text())
+        self.assertIn("(`opened`, `reopened`, `synchronize`, `edited`)", (ROOT / "README.md").read_text())
 
     def test_the_readme_shows_the_sample_clients_plan_caller(self):
         caller = (CALLERS / "opentofu-plan.yml").read_text()

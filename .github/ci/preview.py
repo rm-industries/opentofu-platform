@@ -50,6 +50,13 @@ PLATFORM_WORKFLOWS = "rm-industries/opentofu-platform/.github/workflows/"
 # Shared modules configure every stack that uses them.
 SHARED_CONFIGURATION = ("modules/",)
 MAX_LISTED_PATHS = 20
+# How long select waits for GitHub to rebuild a PR's test merge: about two minutes, well inside the job's timeout.
+POLL_ATTEMPTS = 24
+CONFLICT = "This PR has merge conflicts with `main`. Resolve the merge conflicts to get a new preview."
+STALE_TEST_MERGE = (
+    "GitHub has not rebuilt this PR's test merge against the current `main`, so no plan was started. "
+    "Update the PR branch (for example with **Update branch**) to get a new preview."
+)
 COLLIDING_ENTRY = (
     "This new stack was not planned. Its root or state identity is already used by a stack on `main` "
     "or by another new stack in this PR. Give each stack a unique root and state identity."
@@ -344,8 +351,23 @@ def evidence_retained(repo, number, evidence, stacks):
     )
 
 
+def poll_seconds():
+    # Tests shorten the wait. A caller can't set this: a reusable workflow's steps don't inherit the caller's env.
+    return float(os.environ.get("PREVIEW_POLL_SECONDS", "5"))
+
+
+def base_unchanged_edit():
+    """True for an `edited` event that changed only the PR's title or body, which no preview reads."""
+    if os.environ["GITHUB_EVENT_NAME"] != "pull_request_target":
+        return False
+    snapshot = event()
+    return snapshot.get("action") == "edited" and "base" not in (snapshot.get("changes") or {})
+
+
 def select():
     repo, number = context()
+    if base_unchanged_edit():
+        return
     live = live_pull(repo, number)
     if not live:
         return
@@ -361,11 +383,13 @@ def select():
             mark_stale(repo, number, previous, head, base, reason)
         return
 
-    # The PR API computes the test merge asynchronously after head or base changes.
-    for _ in range(6):
-        if pull["mergeable"] is not None:
+    # GitHub computes the test merge asynchronously after the head or main changes, and can briefly report one built
+    # on the previous main tip. Wait a bounded time for a test merge of exactly main and the PR head. A merge
+    # conflict is final, so it is not waited on.
+    for _ in range(POLL_ATTEMPTS):
+        if pull["mergeable"] is False or test_merge_ready(repo, pull, base, head):
             break
-        time.sleep(3)
+        time.sleep(poll_seconds())
         live = live_pull(repo, number)
         if not live or live[1:] != (head, base, True):
             return
@@ -373,10 +397,7 @@ def select():
     merge = pull["merge_commit_sha"]
     if not test_merge_ready(repo, pull, base, head):
         if previous:
-            mark_stale(
-                repo, number, previous, head, base,
-                "GitHub could not provide a current test merge. Resolve merge conflicts, update the PR, or rerun the workflow.",
-            )
+            mark_stale(repo, number, previous, head, base, CONFLICT if pull["mergeable"] is False else STALE_TEST_MERGE)
         return
     proposed = proposed_registry(repo, merge)
     stacks, rejected = preview_stacks(proposed)
