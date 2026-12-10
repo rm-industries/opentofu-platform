@@ -88,7 +88,7 @@ class ValidateTest(unittest.TestCase):
             ("display_name",), ("quicken_customer",), ("authorization", "approver"), ("authorization", "scope"),
             ("onepassword", "vault"), ("onepassword", "environments", "plan"),
             ("onepassword", "service_accounts", "deploy"), ("onepassword", "items", "passphrase"),
-            ("github_apps", "plan"),
+            ("github_apps", "plan"), ("cloudflare_tokens", "read"),
         )
         for path in paths:
             for character in ("\x00", "\n", "\t", "\x1b", "\x1f", "\x7f"):
@@ -101,6 +101,22 @@ class ValidateTest(unittest.TestCase):
                     self.assertEqual(client_manifest.validate(manifest), [
                         f"{'.'.join(path)}: must not contain control characters",
                     ])
+
+    def test_the_infrastructure_repository_must_be_a_github_repository_name(self):
+        for value in ("", "..", "infra structure", "infra/structure", "x" * 101, 7):
+            with self.subTest(value=value):
+                manifest = complete()
+                manifest["infrastructure_repository"] = value
+                self.assertEqual(client_manifest.validate(manifest), [
+                    "infrastructure_repository: must be a GitHub repository name (1 to 100 of A-Z, a-z, 0-9, ., _ and -)",
+                ])
+
+    def test_cloudflare_tokens_name_state_read_and_write(self):
+        manifest = complete()
+        manifest["cloudflare_tokens"] = {"admin": "EX OpenTofu admin", "read": ""}
+        self.assertEqual(client_manifest.validate(manifest), [
+            "cloudflare_tokens.admin: unknown field", "cloudflare_tokens.read: must be a non-empty name",
+        ])
 
     def test_an_item_category_must_be_a_1password_category(self):
         manifest = complete()
@@ -146,12 +162,16 @@ class ResolveTest(unittest.TestCase):
         manifest = minimal()
         manifest.update({
             "state_bucket": "example-state", "pages_project": "example-site",
+            "infrastructure_repository": "platform-config", "cloudflare_tokens": {"read": "EX planning token"},
             "github_apps": {"plan": "EX Infra Plan"},
             "onepassword": {"vault": "Example Vault", "environments": {"deploy": "EX CI - Apply"}},
         })
         resolved = client_manifest.resolve(manifest)
         self.assertEqual(resolved["state_bucket"], "example-state")
         self.assertEqual(resolved["pages_project"], "example-site")
+        self.assertEqual(resolved["infrastructure_repository"], "platform-config")
+        self.assertEqual(resolved["cloudflare_tokens"],
+                         {"state": "EX OpenTofu state", "read": "EX planning token", "write": "EX OpenTofu write"})
         self.assertEqual(resolved["onepassword"]["vault"], "Example Vault")
         self.assertEqual(resolved["onepassword"]["environments"], {"plan": "EX CI - Plan", "deploy": "EX CI - Apply"})
         self.assertEqual(resolved["github_apps"], {"plan": "EX Infra Plan", "deploy": "EX OpenTofu Deploy"})

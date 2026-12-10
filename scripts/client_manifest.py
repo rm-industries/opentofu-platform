@@ -44,8 +44,11 @@ ONEPASSWORD_CATEGORIES = frozenset((
 
 REQUIRED = ("code", "display_name", "organization", "domain", "email_on_domain", "authorization")
 TOP_LEVEL = REQUIRED + (
-    "zone_id", "onepassword", "github_apps", "state_bucket", "pages_project", "quicken_customer",
+    "zone_id", "onepassword", "github_apps", "state_bucket", "pages_project", "infrastructure_repository",
+    "cloudflare_tokens", "quicken_customer",
 )
+# The Cloudflare API tokens the bootstrap creates: the R2 state token and the read and write tokens.
+TOKEN_KEYS = ("state", "read", "write")
 ONEPASSWORD_KEYS = ("vault", "environments", "service_accounts", "items", "item_categories")
 AUTHORIZATION_KEYS = ("approver", "date", "scope", "agreement_link")
 
@@ -60,6 +63,7 @@ BUCKET = re.compile(r"[a-z0-9][a-z0-9-]{1,61}[a-z0-9]")
 # Cloudflare Pages project names.
 PAGES_PROJECT = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,56}[a-z0-9])?")
 DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+REPOSITORY = re.compile(r"(?!\.\.?$)[A-Za-z0-9._-]{1,100}")
 
 HYPHEN = "-"
 EN_DASH = "\u2013"
@@ -98,16 +102,16 @@ def _check_text(errors, path, value, what="non-empty text"):
         errors.append(f"{path}: must be {what}")
 
 
-def _check_roles(errors, path, value):
-    """A {plan, deploy} map of names."""
+def _check_names(errors, path, value, keys=ROLES):
+    """A map of names, by default {plan, deploy}."""
     if not isinstance(value, dict):
-        errors.append(f"{path}: must be an object with plan and deploy")
+        errors.append(f"{path}: must be an object with {', '.join(keys[:-1])} and {keys[-1]}")
         return
-    for key in sorted(set(value) - set(ROLES)):
+    for key in sorted(set(value) - set(keys)):
         errors.append(f"{path}.{key}: unknown field")
-    for role in ROLES:
-        if role in value:
-            _check_text(errors, f"{path}.{role}", value[role], "a non-empty name")
+    for key in keys:
+        if key in value:
+            _check_text(errors, f"{path}.{key}", value[key], "a non-empty name")
 
 
 def _check_authorization(errors, value):
@@ -162,12 +166,16 @@ def validate(manifest):
     _check_pattern(errors, manifest, "state_bucket", BUCKET, "an R2 bucket name (3 to 63 of a-z, 0-9 and -)")
     _check_pattern(errors, manifest, "pages_project", PAGES_PROJECT,
                    "a Cloudflare Pages project name (1 to 58 of a-z, 0-9 and -)")
+    _check_pattern(errors, manifest, "infrastructure_repository", REPOSITORY,
+                   "a GitHub repository name (1 to 100 of A-Z, a-z, 0-9, ., _ and -)")
+    if "cloudflare_tokens" in manifest:
+        _check_names(errors, "cloudflare_tokens", manifest["cloudflare_tokens"], TOKEN_KEYS)
     if "quicken_customer" in manifest:
         _check_text(errors, "quicken_customer", manifest["quicken_customer"])
     if "authorization" in manifest:
         _check_authorization(errors, manifest["authorization"])
     if "github_apps" in manifest:
-        _check_roles(errors, "github_apps", manifest["github_apps"])
+        _check_names(errors, "github_apps", manifest["github_apps"])
     onepassword = manifest.get("onepassword", {})
     if not isinstance(onepassword, dict):
         errors.append("onepassword: must be an object")
@@ -178,7 +186,7 @@ def validate(manifest):
         _check_text(errors, "onepassword.vault", onepassword["vault"], "a non-empty name")
     for key in ("environments", "service_accounts"):
         if key in onepassword:
-            _check_roles(errors, f"onepassword.{key}", onepassword[key])
+            _check_names(errors, f"onepassword.{key}", onepassword[key])
     items = onepassword.get("items", {})
     if not isinstance(items, dict):
         errors.append("onepassword.items: must be an object")
@@ -228,6 +236,8 @@ def _resolve(manifest):
     environments.update(onepassword.get("environments", {}))
     service_accounts = {role: f"{code} OpenTofu {ROLE_TITLES[role]}" for role in ROLES}
     service_accounts.update(onepassword.get("service_accounts", {}))
+    tokens = {key: f"{code} OpenTofu {key}" for key in TOKEN_KEYS}
+    tokens.update(manifest.get("cloudflare_tokens", {}))
     items = {
         "r2-state": f"Cloudflare - {code} - OpenTofu State",
         "cloudflare-read": f"Cloudflare - {code} - OpenTofu Plan",
@@ -257,6 +267,8 @@ def _resolve(manifest):
         "github_apps": apps,
         "state_bucket": manifest.get("state_bucket", f"{organization}-opentofu-state"),
         "pages_project": manifest.get("pages_project", organization),
+        "infrastructure_repository": manifest.get("infrastructure_repository", "infrastructure"),
+        "cloudflare_tokens": tokens,
         "authorization": manifest["authorization"],
         "quicken_customer": manifest.get("quicken_customer"),
     }
@@ -336,6 +348,15 @@ def _read(path):
         raise ManifestError(f"Can't read the client manifest {path}: {error.strerror}")
     except ValueError as error:
         raise ManifestError(f"The client manifest {path} is not valid JSON: {error}")
+
+
+def repository(resolved):
+    """The infrastructure repository as OWNER/NAME."""
+    return f"{resolved['organization']}/{resolved['infrastructure_repository']}"
+
+
+def cloudflare_token(resolved, key):
+    return resolved["cloudflare_tokens"][key]
 
 
 def item_title(resolved, key):

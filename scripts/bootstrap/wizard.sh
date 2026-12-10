@@ -192,10 +192,13 @@ load_manifest() {
   export BOOTSTRAP_MANIFEST
   CODE=$(helper name code) || exit 1
   ORG=$(helper name organization)
-  REPO="$ORG/infrastructure"
+  REPO="$ORG/$(helper name infrastructure_repository)"
   VAULT_NAME=$(helper name onepassword.vault)
   BUCKET=$(helper name state_bucket)
   ZONE=$(helper name domain)
+  STATE_TOKEN=$(helper name cloudflare_tokens.state)
+  READ_TOKEN=$(helper name cloudflare_tokens.read)
+  WRITE_TOKEN=$(helper name cloudflare_tokens.write)
   # The zone ID, once known; used when stage 2 was skipped.
   DEFAULT_CLOUDFLARE_ZONE_ID=$(helper name zone_id)
 }
@@ -330,7 +333,7 @@ stage_1() {
 
   printf '\n'; say "Create the state token:"
   step "R2 Object Storage → Manage API tokens (the {} API button) → Create Account API token."
-  step "Token name: $CODE OpenTofu state. Permissions: Object Read & Write."
+  step "Token name: $STATE_TOKEN. Permissions: Object Read & Write."
   step "Specify bucket(s): Apply to specific buckets only → $BUCKET. TTL: Forever."
   step "Create API Token. The next page shows the Access Key ID and Secret Access Key once."
   store_secret_item r2-state "Paste the Access Key ID (hidden):" "Paste the Secret Access Key (hidden):"
@@ -352,7 +355,7 @@ stage_2() {
   say "Create the read token (planning only):"
   open_url "https://dash.cloudflare.com/$account/api-tokens"
   step "Manage Account → Account API Tokens → Create Token."
-  step "Use the 'Read all resources' template. Name it $CODE OpenTofu read."
+  step "Use the 'Read all resources' template. Name it $READ_TOKEN."
   step "Account resources: Include → the $ORG account. Zone resources: Include → All zones from that account."
   step "Continue to summary → Create Token, then copy it."
   store_secret_item cloudflare-read "Paste the read token (hidden):"
@@ -368,7 +371,7 @@ stage_2() {
   fi
 
   printf '\n'; say "Create the write token (applies only):"
-  step "Create Token → Create Custom Token. Name it $CODE OpenTofu write."
+  step "Create Token → Create Custom Token. Name it $WRITE_TOKEN."
   step "Add one permission row for every row in the read token, choosing Edit instead of Read"
   step "wherever Cloudflare offers Edit (keep Read where it doesn't), for both Account and Zone."
   step "Same resources as the read token: the $ORG account and all its zones."

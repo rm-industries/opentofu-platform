@@ -60,7 +60,7 @@ def organization():
 
 
 def repository_url():
-    return f"https://github.com/{organization()}/infrastructure"
+    return f"https://github.com/{client_manifest.repository(client())}"
 
 
 def manifest_value(key):

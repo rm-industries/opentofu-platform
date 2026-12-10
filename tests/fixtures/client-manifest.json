@@ -42,6 +42,12 @@
   },
   "state_bucket": "example-org-opentofu-state",
   "pages_project": "example-org",
+  "infrastructure_repository": "infrastructure",
+  "cloudflare_tokens": {
+    "state": "EX OpenTofu state",
+    "read": "EX OpenTofu read",
+    "write": "EX OpenTofu write"
+  },
   "authorization": {
     "approver": "Alex Example",
     "date": "2026-01-15",

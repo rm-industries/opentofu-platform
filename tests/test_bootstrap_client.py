@@ -90,6 +90,12 @@ class BootstrapHelperClientTest(unittest.TestCase):
         self.assertEqual(helper_output("item-title", "plan-app", manifest=manifest), "GitHub App – ZZ Infra Plan\n")
         self.assertEqual(helper_output("role", "plan", "op_environment_name", manifest=manifest), "ZZ CI - Preview")
 
+    def test_the_app_manifest_points_at_the_manifests_repository(self):
+        manifest = write_manifest(self, {**OTHER_CLIENT, "infrastructure_repository": "platform-config"})
+        app = json.loads(helper_output("manifest", "plan", manifest=manifest))
+        self.assertEqual(app["url"], "https://github.com/other-org/platform-config")
+        self.assertEqual(app["redirect_url"], "https://github.com/other-org/platform-config")
+
     def test_name_prints_a_resolved_manifest_value(self):
         self.assertEqual(helper_output("name", "state_bucket", manifest=self.manifest), "other-org-opentofu-state\n")
         self.assertEqual(helper_output("name", "onepassword.vault", manifest=self.manifest), "Other Client\n")
@@ -183,6 +189,18 @@ class WizardClientTest(unittest.TestCase):
         self.assertEqual(result.stdout.splitlines(),
                          ["other-org", "other-org/infrastructure", "Other Vault", "other-state", "example.net", "ZZ"])
 
+    def test_the_wizard_takes_the_repository_and_token_names_from_the_manifest(self):
+        manifest = write_manifest(self, {**OTHER_CLIENT, "infrastructure_repository": "platform-config",
+                                         "cloudflare_tokens": {"state": "ZZ bucket token", "read": "ZZ reader",
+                                                               "write": "ZZ writer"}})
+        result = run_bash(f'bash "{WIZARD}" --manifest "{manifest}" --dry-run')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Token name: ZZ bucket token.", result.stdout)
+        self.assertIn("Name it ZZ reader.", result.stdout)
+        self.assertIn("Name it ZZ writer.", result.stdout)
+        self.assertIn("other-org/platform-config", result.stdout)
+        self.assertNotIn("other-org/infrastructure", result.stdout)
+
     def test_the_wizard_takes_the_manifest_as_an_option(self):
         manifest = write_manifest(self, OTHER_CLIENT)
         result = run_bash(f'bash "{WIZARD}" --manifest "{manifest}" --dry-run --stage 1')
@@ -231,7 +249,7 @@ class NoHardCodedNamesTest(unittest.TestCase):
     PATTERNS = (
         r"OpenTofu (Plan|Deploy|State)", r"CI - ", "GitHub App –", "Service Account Auth Token",
         r"Cloudflare - ", "State Encryption", "example-org", r"\bEX\b", r"BOOTSTRAP_(ORGANIZATION|CODE|VAULT_NAME)",
-        r"opentofu-state", r"(?i)category[ =]+[\"']?(password|api_credential|secure_note)",
+        r"opentofu-state", r"OpenTofu (state|read|write)", r"/infrastructure\b", r"(?i)category[ =]+[\"']?(password|api_credential|secure_note)",
     )
 
     def test_the_bootstrap_has_no_vault_environment_item_or_app_names(self):
