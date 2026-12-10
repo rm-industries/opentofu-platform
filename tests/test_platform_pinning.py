@@ -45,6 +45,14 @@ def needs(job):
     return [value] if isinstance(value, str) else value
 
 
+def platform_job_text(name):
+    """The `platform` job exactly as written, from its key to the next job or comment at the same indentation."""
+    lines = (WORKFLOWS / name).read_text().splitlines(keepends=True)
+    start = lines.index("  platform:\n")
+    end = next((index for index in range(start + 1, len(lines)) if re.match(r"  \S", lines[index])), len(lines))
+    return "".join(lines[start:end]).rstrip("\n")
+
+
 def jwt(claims):
     def part(value):
         return base64.urlsafe_b64encode(json.dumps(value).encode()).decode().rstrip("=")
@@ -61,6 +69,14 @@ class PlatformJobShapeTest(unittest.TestCase):
                 self.assertEqual(list(document["on"]), ["workflow_call"])
                 self.assertEqual(document["permissions"], {})
                 self.assertEqual(document["jobs"]["platform"], first)
+
+    def test_the_platform_job_is_byte_identical_in_every_reusable_workflow(self):
+        # Parsing could hide a difference the loader ignores, such as a comment or quoting in the resolver.
+        first = platform_job_text(REUSABLE[0])
+        self.assertIn("job_workflow_sha", first)
+        for name in REUSABLE[1:]:
+            with self.subTest(name):
+                self.assertEqual(platform_job_text(name), first)
 
     def test_the_platform_job_holds_only_an_oidc_token_and_runs_no_client_code(self):
         job = workflow(REUSABLE[0])["jobs"]["platform"]
