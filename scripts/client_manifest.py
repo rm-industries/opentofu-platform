@@ -18,6 +18,7 @@ import datetime
 import json
 import re
 import sys
+import unicodedata
 
 ROLES = ("plan", "deploy")
 ROLE_TITLES = {"plan": "Plan", "deploy": "Deploy"}
@@ -49,8 +50,23 @@ BUCKET = re.compile(r"[a-z0-9][a-z0-9-]{1,61}[a-z0-9]")
 PAGES_PROJECT = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,56}[a-z0-9])?")
 DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
-EN_DASH = "–"
-EM_DASH = "—"
+HYPHEN = "-"
+EN_DASH = "\u2013"
+EM_DASH = "\u2014"
+# Characters that are not dash punctuation (Unicode Pd) but look like a dash.
+DASH_LOOK_ALIKES = frozenset("\u00ad\u02d7\u2043\u207b\u208b\u2212\u2796")
+
+
+def _is_dash(character):
+    return unicodedata.category(character) == "Pd" or character in DASH_LOOK_ALIKES
+
+
+def _split(title, dash):
+    """The parts of a title separated by ' <dash> ', or None if any part holds any dash at all."""
+    parts = title.split(f" {dash} ")
+    if any(not part or part.strip() != part or any(_is_dash(c) for c in part) for part in parts):
+        return None
+    return parts
 
 
 class ManifestError(Exception):
@@ -235,10 +251,14 @@ def resolve(manifest):
 def check_names(resolved):
     """Every naming-convention violation in a resolved manifest, as "field: problem" strings.
 
-    - Machine credentials are '<Service> - <CODE> - <Purpose>', with hyphens; Environments use hyphens too.
-    - Human, recovery and passphrase titles are '<Subject> — <CODE> — <Purpose>', with em dashes.
+    - Environments are '<CODE> CI - <Role>' and machine credentials '<Service> - <CODE> - <Purpose>',
+      split on ASCII ' - ' only.
+    - Human, recovery and passphrase titles are '<Subject> — <CODE> — <Purpose>', split on ' — ' only.
     - Service-account tokens keep 1Password's own title, 'Service Account Auth Token: <service account>'.
-    - GitHub App credentials are SECURE_NOTE items titled 'GitHub App – <App name>', with an en dash.
+    - GitHub App credentials are SECURE_NOTE items titled 'GitHub App – <App name>', with one en dash.
+
+    Each rule allows its own dash and no other: no part may hold a hyphen, en dash, em dash, minus sign or any
+    other character that looks like a dash.
     """
     code = resolved["code"]
     onepassword = resolved["onepassword"]
@@ -246,30 +266,33 @@ def check_names(resolved):
     violations = []
     for role in ROLES:
         name = onepassword["environments"][role]
-        if EN_DASH in name or EM_DASH in name:
+        parts = _split(name, HYPHEN)
+        if not parts or len(parts) != 2 or parts[0] != f"{code} CI":
             violations.append(f"onepassword.environments.{role}: {name!r} is a machine name: "
-                              "use hyphens, not en or em dashes")
+                              f"write it '{code} CI - <Role>' with an ASCII hyphen only")
     for key in ITEM_KEYS:
         title = items[key]
         field = f"onepassword.items.{key}"
         if key in MACHINE_ITEMS:
-            parts = title.split(" - ")
-            if len(parts) != 3 or parts[1] != code or any(not p or EN_DASH in p or EM_DASH in p for p in parts):
+            parts = _split(title, HYPHEN)
+            if not parts or len(parts) != 3 or parts[1] != code:
                 violations.append(f"{field}: {title!r} is a machine credential: "
-                                  f"write it '<Service> - {code} - <Purpose>' with hyphens")
+                                  f"write it '<Service> - {code} - <Purpose>' with ASCII hyphens only")
         elif key in PASSPHRASE_ITEMS:
-            parts = title.split(f" {EM_DASH} ")
-            if len(parts) != 3 or parts[1] != code or any(not p or EN_DASH in p or " - " in p for p in parts):
+            parts = _split(title, EM_DASH)
+            if not parts or len(parts) != 3 or parts[1] != code:
                 violations.append(f"{field}: {title!r} is a human, recovery or passphrase title: "
-                                  f"write it '<Subject> {EM_DASH} {code} {EM_DASH} <Purpose>' with em dashes")
+                                  f"write it '<Subject> {EM_DASH} {code} {EM_DASH} <Purpose>' with em dashes only")
         elif key in SERVICE_ACCOUNT_ITEMS:
             expected = f"Service Account Auth Token: {onepassword['service_accounts'][SERVICE_ACCOUNT_ITEMS[key]]}"
             if title != expected:
                 violations.append(f"{field}: {title!r} must be 1Password's own title, {expected!r}")
         else:
             expected = f"GitHub App {EN_DASH} {resolved['github_apps'][APP_ITEMS[key]]}"
-            if title != expected:
-                violations.append(f"{field}: {title!r} must be the SECURE_NOTE title {expected!r}, with an en dash")
+            parts = _split(title, EN_DASH)
+            if title != expected or not parts or len(parts) != 2:
+                violations.append(f"{field}: {title!r} must be the SECURE_NOTE title {expected!r}, "
+                                  "with one en dash and no other dash")
     return violations
 
 

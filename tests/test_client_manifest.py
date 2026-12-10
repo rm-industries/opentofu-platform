@@ -156,6 +156,23 @@ class ResolveTest(unittest.TestCase):
             client_manifest.resolve(manifest)
 
 
+# Characters that look like a dash. Each rule allows exactly one kind of dash, and none of the others.
+LOOK_ALIKES = {
+    "U+2010 hyphen": "\u2010", "U+2011 non-breaking hyphen": "\u2011", "U+2012 figure dash": "\u2012",
+    "U+2013 en dash": "\u2013", "U+2014 em dash": "\u2014", "U+2015 horizontal bar": "\u2015",
+    "U+2212 minus sign": "\u2212", "U+FE58 small em dash": "\ufe58", "U+FE63 small hyphen-minus": "\ufe63",
+    "U+FF0D fullwidth hyphen-minus": "\uff0d", "U+2E3A two-em dash": "\u2e3a", "U+2E3B three-em dash": "\u2e3b",
+    "U+058A Armenian hyphen": "\u058a", "U+2043 hyphen bullet": "\u2043", "U+02D7 modifier minus": "\u02d7",
+    "U+00AD soft hyphen": "\u00ad", "U+30A0 katakana double hyphen": "\u30a0",
+}
+
+
+def with_environment(**environments):
+    manifest = minimal()
+    manifest["onepassword"] = {"environments": environments}
+    return client_manifest.check_names(client_manifest.resolve(manifest))
+
+
 def with_items(**titles):
     manifest = minimal()
     manifest["onepassword"] = {"items": {key.replace("_", "-"): title for key, title in titles.items()}}
@@ -178,23 +195,66 @@ class NamingCheckTest(unittest.TestCase):
             with self.subTest(title):
                 self.assertEqual(client_manifest.check_names(with_items(cloudflare_read=title)), [
                     f"onepassword.items.cloudflare-read: {title!r} is a machine credential: "
-                    "write it '<Service> - EX - <Purpose>' with hyphens",
+                    "write it '<Service> - EX - <Purpose>' with ASCII hyphens only",
                 ])
+
+    def test_a_machine_credential_title_rejects_every_look_alike_dash(self):
+        for name, dash in LOOK_ALIKES.items():
+            for title in (f"Cloudflare {dash} EX {dash} OpenTofu Plan", f"Cloudflare - EX - OpenTofu{dash}Plan",
+                          f"Cloud{dash}flare - EX - OpenTofu Plan"):
+                with self.subTest(dash=name, title=title):
+                    self.assertEqual(client_manifest.check_names(with_items(cloudflare_read=title)), [
+                        f"onepassword.items.cloudflare-read: {title!r} is a machine credential: "
+                        "write it '<Service> - EX - <Purpose>' with ASCII hyphens only",
+                    ])
 
     def test_an_environment_name_needs_hyphens(self):
         manifest = minimal()
         manifest["onepassword"] = {"environments": {"plan": "EX CI — Plan"}}
         self.assertEqual(client_manifest.check_names(client_manifest.resolve(manifest)), [
-            "onepassword.environments.plan: 'EX CI — Plan' is a machine name: use hyphens, not en or em dashes",
+            "onepassword.environments.plan: 'EX CI — Plan' is a machine name: "
+            "write it 'EX CI - <Role>' with an ASCII hyphen only",
         ])
+
+    def test_an_environment_name_rejects_every_look_alike_dash(self):
+        for name, dash in LOOK_ALIKES.items():
+            for environment in (f"EX CI {dash} Deploy", f"EX CI - De{dash}ploy"):
+                with self.subTest(dash=name, environment=environment):
+                    self.assertEqual(with_environment(deploy=environment), [
+                        f"onepassword.environments.deploy: {environment!r} is a machine name: "
+                        "write it 'EX CI - <Role>' with an ASCII hyphen only",
+                    ])
+
+    def test_an_environment_name_must_have_the_conventional_shape(self):
+        for environment in ("Production secrets", "EX CI-Deploy", "EX - Deploy", "ZZ CI - Deploy", "EX CI -  Deploy",
+                            "EX CI - Deploy - Extra", "CI - EX - Deploy"):
+            with self.subTest(environment):
+                self.assertEqual(with_environment(deploy=environment), [
+                    f"onepassword.environments.deploy: {environment!r} is a machine name: "
+                    "write it 'EX CI - <Role>' with an ASCII hyphen only",
+                ])
+
+    def test_an_environment_role_may_be_renamed(self):
+        self.assertEqual(with_environment(deploy="EX CI - Apply"), [])
 
     def test_the_passphrase_title_needs_em_dashes(self):
         for title in ("OpenTofu - EX - State Encryption", "OpenTofu – EX – State Encryption"):
             with self.subTest(title):
                 self.assertEqual(client_manifest.check_names(with_items(passphrase=title)), [
                     f"onepassword.items.passphrase: {title!r} is a human, recovery or passphrase title: "
-                    "write it '<Subject> — EX — <Purpose>' with em dashes",
+                    "write it '<Subject> — EX — <Purpose>' with em dashes only",
                 ])
+
+    def test_the_passphrase_title_rejects_every_look_alike_dash(self):
+        for name, dash in {"U+002D hyphen-minus": "-", **LOOK_ALIKES}.items():
+            if dash == "—":
+                continue
+            for title in (f"OpenTofu {dash} EX {dash} State Encryption", f"OpenTofu — EX — State{dash}Encryption"):
+                with self.subTest(dash=name, title=title):
+                    self.assertEqual(client_manifest.check_names(with_items(passphrase=title)), [
+                        f"onepassword.items.passphrase: {title!r} is a human, recovery or passphrase title: "
+                        "write it '<Subject> — EX — <Purpose>' with em dashes only",
+                    ])
 
     def test_a_service_account_token_uses_1passwords_own_title(self):
         for title in ("EX OpenTofu Plan Token", "Service Account Auth Token - EX OpenTofu Plan",
@@ -210,7 +270,29 @@ class NamingCheckTest(unittest.TestCase):
             with self.subTest(title):
                 self.assertEqual(client_manifest.check_names(with_items(deploy_app=title)), [
                     f"onepassword.items.deploy-app: {title!r} must be the SECURE_NOTE title "
-                    "'GitHub App – EX OpenTofu Deploy', with an en dash",
+                    "'GitHub App – EX OpenTofu Deploy', with one en dash and no other dash",
+                ])
+
+    def test_a_github_app_item_rejects_every_look_alike_dash(self):
+        for name, dash in {"U+002D hyphen-minus": "-", **LOOK_ALIKES}.items():
+            if dash == "–":
+                continue
+            with self.subTest(dash=name):
+                title = f"GitHub App {dash} EX OpenTofu Deploy"
+                self.assertEqual(client_manifest.check_names(with_items(deploy_app=title)), [
+                    f"onepassword.items.deploy-app: {title!r} must be the SECURE_NOTE title "
+                    "'GitHub App – EX OpenTofu Deploy', with one en dash and no other dash",
+                ])
+
+    def test_a_github_app_title_has_no_dash_besides_its_en_dash(self):
+        for name, dash in {"U+002D hyphen-minus": "-", **LOOK_ALIKES}.items():
+            with self.subTest(dash=name):
+                manifest = minimal()
+                manifest["github_apps"] = {"deploy": f"EX OpenTofu{dash}Deploy"}
+                title = f"GitHub App – EX OpenTofu{dash}Deploy"
+                self.assertEqual(client_manifest.check_names(client_manifest.resolve(manifest)), [
+                    f"onepassword.items.deploy-app: {title!r} must be the SECURE_NOTE title "
+                    f"{title!r}, with one en dash and no other dash",
                 ])
 
     def test_every_violation_is_reported(self):
