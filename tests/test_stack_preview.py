@@ -266,6 +266,30 @@ class StackPreviewTests(PreviewHarness):
         self.assertIn("could not provide a current test merge", (self.folder / "request").read_text())
         self.assertFalse((self.folder / "output").exists())
 
+    def edited_event(self, changes):
+        (self.folder / "event").write_text(json.dumps({
+            "action": "edited", "changes": changes, "pull_request": PULL, "sender": USER,
+        }))
+
+    def test_title_or_body_edit_does_not_start_plans_or_touch_the_comment(self):
+        (self.folder / "comments").write_text(json.dumps([[{
+            "body": "<!-- opentofu-preview -->\nPublished preview", "id": 8, "user": BOT,
+        }]]))
+        for changes in ({"title": {"from": "Old title"}}, {"body": {"from": "Old body"}}):
+            with self.subTest(changes=changes):
+                self.edited_event(changes)
+                checked = self.run_script("select")
+                self.assertEqual(checked.returncode, 0, checked.stderr)
+                self.assertFalse((self.folder / "request").exists())
+                self.assertFalse((self.folder / "output").exists())
+
+    def test_base_change_re_previews_the_pr(self):
+        self.edited_event({"base": {"ref": {"from": "development"}, "sha": {"from": "e" * 40}}})
+        checked = self.run_script("select")
+        self.assertEqual(checked.returncode, 0, checked.stderr)
+        self.assertEqual(self.outputs()["merge"], MERGE)
+        self.assertEqual(set(self.matrix()), set(REGISTRY))
+
     def test_delayed_event_cannot_modify_the_comment_or_plan_for_newer_head(self):
         (self.folder / "comments").write_text(json.dumps([[{
             "body": "<!-- opentofu-preview -->\nPublished preview", "id": 8, "user": BOT,

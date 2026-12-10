@@ -344,8 +344,18 @@ def evidence_retained(repo, number, evidence, stacks):
     )
 
 
+def base_unchanged_edit():
+    """True for an `edited` event that changed only the PR's title or body, which no preview reads."""
+    if os.environ["GITHUB_EVENT_NAME"] != "pull_request_target":
+        return False
+    snapshot = event()
+    return snapshot.get("action") == "edited" and "base" not in (snapshot.get("changes") or {})
+
+
 def select():
     repo, number = context()
+    if base_unchanged_edit():
+        return
     live = live_pull(repo, number)
     if not live:
         return
