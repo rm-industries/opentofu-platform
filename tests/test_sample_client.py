@@ -240,6 +240,11 @@ class SampleClientStackTest(unittest.TestCase):
 
 
 class SampleClientCallerTest(unittest.TestCase):
+    def test_the_readme_shows_the_sample_clients_plan_caller(self):
+        caller = (CALLERS / "opentofu-plan.yml").read_text()
+        caller = caller[caller.index("name:"):]
+        self.assertIn(f"```yaml\n{caller}```", (ROOT / "README.md").read_text())
+
     def test_a_caller_must_pin_the_platform_tag_and_grant_what_the_workflow_needs(self):
         harness = Harness(self, CLIENT, github("workflow_dispatch"), VARIABLES, ENVIRONMENTS, tag="v9.9.9")
         with self.assertRaisesRegex(WorkflowError, "at v9.9.9"):
