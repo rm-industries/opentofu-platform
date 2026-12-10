@@ -83,6 +83,25 @@ class ValidateTest(unittest.TestCase):
                 self.assertEqual(len(errors), 1, errors)
                 self.assertTrue(errors[0].startswith(f"{field}: "), errors)
 
+    def test_control_characters_are_rejected_in_every_text_field(self):
+        paths = (
+            ("display_name",), ("quicken_customer",), ("authorization", "approver"), ("authorization", "scope"),
+            ("onepassword", "vault"), ("onepassword", "environments", "plan"),
+            ("onepassword", "service_accounts", "deploy"), ("onepassword", "items", "passphrase"),
+            ("github_apps", "plan"),
+        )
+        for path in paths:
+            for character in ("\x00", "\n", "\t", "\x1b", "\x1f", "\x7f"):
+                with self.subTest(path=path, character=repr(character)):
+                    manifest = complete()
+                    parent = manifest
+                    for key in path[:-1]:
+                        parent = parent[key]
+                    parent[path[-1]] = f"Example{character}Client"
+                    self.assertEqual(client_manifest.validate(manifest), [
+                        f"{'.'.join(path)}: must not contain control characters",
+                    ])
+
     def test_unknown_fields_are_rejected(self):
         manifest = complete()
         manifest["vault"] = "Example Client"

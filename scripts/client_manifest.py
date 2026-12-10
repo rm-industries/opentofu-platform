@@ -57,8 +57,18 @@ class ManifestError(Exception):
     pass
 
 
+CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+
+
 def _text(value):
-    return isinstance(value, str) and value.strip() == value and value != ""
+    return isinstance(value, str) and value.strip() == value and value != "" and not CONTROL.search(value)
+
+
+def _check_text(errors, path, value, what="non-empty text"):
+    if isinstance(value, str) and CONTROL.search(value):
+        errors.append(f"{path}: must not contain control characters")
+    elif not _text(value):
+        errors.append(f"{path}: must be {what}")
 
 
 def _check_roles(errors, path, value):
@@ -69,8 +79,8 @@ def _check_roles(errors, path, value):
     for key in sorted(set(value) - set(ROLES)):
         errors.append(f"{path}.{key}: unknown field")
     for role in ROLES:
-        if role in value and not _text(value[role]):
-            errors.append(f"{path}.{role}: must be a non-empty name")
+        if role in value:
+            _check_text(errors, f"{path}.{role}", value[role], "a non-empty name")
 
 
 def _check_authorization(errors, value):
@@ -84,8 +94,8 @@ def _check_authorization(errors, value):
     for key in AUTHORIZATION_KEYS:
         if key not in value:
             errors.append(f"authorization.{key}: required")
-        elif not _text(value[key]):
-            errors.append(f"authorization.{key}: must be non-empty text")
+        else:
+            _check_text(errors, f"authorization.{key}", value[key])
     date = value.get("date")
     if _text(date):
         try:
@@ -115,8 +125,8 @@ def validate(manifest):
         if key not in manifest:
             errors.append(f"{key}: required")
     _check_pattern(errors, manifest, "code", CODE, "2 to 8 upper-case letters and digits, starting with a letter")
-    if "display_name" in manifest and not _text(manifest["display_name"]):
-        errors.append("display_name: must be non-empty text")
+    if "display_name" in manifest:
+        _check_text(errors, "display_name", manifest["display_name"])
     _check_pattern(errors, manifest, "organization", ORGANIZATION, "a GitHub organization name")
     _check_pattern(errors, manifest, "domain", DOMAIN, "a lower-case domain name, such as example.com")
     _check_pattern(errors, manifest, "zone_id", ZONE_ID, "a Cloudflare zone ID (32 hex characters)")
@@ -125,8 +135,8 @@ def validate(manifest):
     _check_pattern(errors, manifest, "state_bucket", BUCKET, "an R2 bucket name (3 to 63 of a-z, 0-9 and -)")
     _check_pattern(errors, manifest, "pages_project", PAGES_PROJECT,
                    "a Cloudflare Pages project name (1 to 58 of a-z, 0-9 and -)")
-    if "quicken_customer" in manifest and not _text(manifest["quicken_customer"]):
-        errors.append("quicken_customer: must be non-empty text")
+    if "quicken_customer" in manifest:
+        _check_text(errors, "quicken_customer", manifest["quicken_customer"])
     if "authorization" in manifest:
         _check_authorization(errors, manifest["authorization"])
     if "github_apps" in manifest:
@@ -137,8 +147,8 @@ def validate(manifest):
         onepassword = {}
     for key in sorted(set(onepassword) - set(ONEPASSWORD_KEYS)):
         errors.append(f"onepassword.{key}: unknown field")
-    if "vault" in onepassword and not _text(onepassword["vault"]):
-        errors.append("onepassword.vault: must be a non-empty name")
+    if "vault" in onepassword:
+        _check_text(errors, "onepassword.vault", onepassword["vault"], "a non-empty name")
     for key in ("environments", "service_accounts"):
         if key in onepassword:
             _check_roles(errors, f"onepassword.{key}", onepassword[key])
@@ -149,8 +159,8 @@ def validate(manifest):
     for key in sorted(set(items) - set(ITEM_KEYS)):
         errors.append(f"onepassword.items.{key}: unknown item")
     for key in ITEM_KEYS:
-        if key in items and not _text(items[key]):
-            errors.append(f"onepassword.items.{key}: must be a non-empty title")
+        if key in items:
+            _check_text(errors, f"onepassword.items.{key}", items[key], "a non-empty title")
     if errors:
         return errors
     # Checks on the resolved names, which only make sense once the fields above are well formed.
