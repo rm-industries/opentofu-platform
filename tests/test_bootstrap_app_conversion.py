@@ -11,6 +11,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 HELPER = ROOT / "scripts/bootstrap/helper.py"
+MANIFEST = str(ROOT / "tests/fixtures/client-manifest.json")
 ORG = "example-org"
 KEY_LABEL = "RSA " + "PRIVATE KEY"
 PEM = f"-----BEGIN {KEY_LABEL}-----\nTUlJRXBBSUJBQUtDQVFFQXRlc3Q=\n-----END {KEY_LABEL}-----\n"
@@ -27,7 +28,8 @@ print("created item with every field shown")
 
 def plan_permissions():
     result = subprocess.run(
-        [sys.executable, str(HELPER), "manifest", "plan"], capture_output=True, text=True, check=True
+        [sys.executable, str(HELPER), "manifest", "plan"], capture_output=True, text=True, check=True,
+        env={**os.environ, "BOOTSTRAP_MANIFEST": MANIFEST},
     )
     return json.loads(result.stdout)["default_permissions"]
 
@@ -93,6 +95,7 @@ class AppConversionTest(unittest.TestCase):
             text=True,
             env={
                 **os.environ,
+                "BOOTSTRAP_MANIFEST": MANIFEST,
                 "PATH": f"{directory}:{os.environ['PATH']}",
                 "GITHUB_API_URL": server.url,
                 "FAKE_OP_LOG": str(log),

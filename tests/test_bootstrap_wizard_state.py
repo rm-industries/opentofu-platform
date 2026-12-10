@@ -8,6 +8,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 HELPER = ROOT / "scripts/bootstrap/helper.py"
+MANIFEST = str(ROOT / "tests/fixtures/client-manifest.json")
 WIZARD = ROOT / "scripts/bootstrap/wizard.sh"
 ACCOUNT_ID = "0123456789abcdef0123456789abcdef"
 VAULT_ID = "abcdefghijklmnopqrstuvwxyz"
@@ -107,6 +108,7 @@ class WizardStateTest(unittest.TestCase):
 def run_helper(*args, stdin=None):
     return subprocess.run(
         [sys.executable, str(HELPER), *args], capture_output=True, text=True, input=stdin,
+        env={**os.environ, "BOOTSTRAP_MANIFEST": MANIFEST},
     )
 
 
