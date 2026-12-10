@@ -1,0 +1,273 @@
+"""The client manifest: the one JSON file that decides every name a client uses.
+
+The manifest lives in the operator's private infrastructure repository. This module is its schema, its validator,
+the naming defaults and the naming check, and it is the only place the defaults are defined. Everything else (the
+bootstrap wizard, the onboarding skills) reads names through `resolve()`.
+
+    python3 scripts/client_manifest.py validate PATH        schema errors, every one; exit 1 if any
+    python3 scripts/client_manifest.py resolve PATH         the manifest with every default filled in, as JSON
+    python3 scripts/client_manifest.py get PATH KEY         one resolved value, such as onepassword.vault
+"""
+
+import argparse
+import datetime
+import json
+import re
+import sys
+
+ROLES = ("plan", "deploy")
+ROLE_TITLES = {"plan": "Plan", "deploy": "Deploy"}
+MISSING = "missing"
+
+# 1Password item keys, grouped by the naming rule each title follows.
+MACHINE_ITEMS = ("r2-state", "cloudflare-read", "cloudflare-write")
+PASSPHRASE_ITEMS = ("passphrase",)
+SERVICE_ACCOUNT_ITEMS = {"plan-service-account": "plan", "deploy-service-account": "deploy"}
+APP_ITEMS = {"plan-app": "plan", "deploy-app": "deploy"}
+ITEM_KEYS = MACHINE_ITEMS + PASSPHRASE_ITEMS + tuple(SERVICE_ACCOUNT_ITEMS) + tuple(APP_ITEMS)
+
+REQUIRED = ("code", "display_name", "organization", "domain", "email_on_domain", "authorization")
+TOP_LEVEL = REQUIRED + (
+    "zone_id", "onepassword", "github_apps", "state_bucket", "pages_project", "quicken_customer",
+)
+ONEPASSWORD_KEYS = ("vault", "environments", "service_accounts", "items")
+AUTHORIZATION_KEYS = ("approver", "date", "scope", "agreement_link")
+
+# GitHub caps App names at 34 characters.
+APP_NAME_LIMIT = 34
+CODE = re.compile(r"[A-Z][A-Z0-9]{1,7}")
+ORGANIZATION = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}")
+DOMAIN = re.compile(r"(?=.{1,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}")
+ZONE_ID = re.compile(r"[0-9a-f]{32}")
+# R2 bucket names.
+BUCKET = re.compile(r"[a-z0-9][a-z0-9-]{1,61}[a-z0-9]")
+# Cloudflare Pages project names.
+PAGES_PROJECT = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,56}[a-z0-9])?")
+DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+EN_DASH = "–"
+EM_DASH = "—"
+
+
+class ManifestError(Exception):
+    pass
+
+
+def _text(value):
+    return isinstance(value, str) and value.strip() == value and value != ""
+
+
+def _check_roles(errors, path, value):
+    """A {plan, deploy} map of names."""
+    if not isinstance(value, dict):
+        errors.append(f"{path}: must be an object with plan and deploy")
+        return
+    for key in sorted(set(value) - set(ROLES)):
+        errors.append(f"{path}.{key}: unknown field")
+    for role in ROLES:
+        if role in value and not _text(value[role]):
+            errors.append(f"{path}.{role}: must be a non-empty name")
+
+
+def _check_authorization(errors, value):
+    if value == MISSING:
+        return
+    if not isinstance(value, dict):
+        errors.append(f'authorization: must be "{MISSING}" or an object with {", ".join(AUTHORIZATION_KEYS)}')
+        return
+    for key in sorted(set(value) - set(AUTHORIZATION_KEYS)):
+        errors.append(f"authorization.{key}: unknown field")
+    for key in AUTHORIZATION_KEYS:
+        if key not in value:
+            errors.append(f"authorization.{key}: required")
+        elif not _text(value[key]):
+            errors.append(f"authorization.{key}: must be non-empty text")
+    date = value.get("date")
+    if _text(date):
+        try:
+            if not DATE.fullmatch(date):
+                raise ValueError
+            datetime.date.fromisoformat(date)
+        except ValueError:
+            errors.append("authorization.date: must be a date, YYYY-MM-DD")
+    link = value.get("agreement_link")
+    if _text(link) and not re.fullmatch(r"https://[^\s/]+/\S*", link):
+        errors.append("authorization.agreement_link: must be an https:// link")
+
+
+def _check_pattern(errors, manifest, key, pattern, description):
+    if key in manifest and not (isinstance(manifest[key], str) and pattern.fullmatch(manifest[key])):
+        errors.append(f"{key}: must be {description}")
+
+
+def validate(manifest):
+    """Every schema error in a manifest, as "field: problem" strings. An empty list means it is valid."""
+    if not isinstance(manifest, dict):
+        return ["the manifest must be a JSON object"]
+    errors = []
+    for key in sorted(set(manifest) - set(TOP_LEVEL)):
+        errors.append(f"{key}: unknown field")
+    for key in REQUIRED:
+        if key not in manifest:
+            errors.append(f"{key}: required")
+    _check_pattern(errors, manifest, "code", CODE, "2 to 8 upper-case letters and digits, starting with a letter")
+    if "display_name" in manifest and not _text(manifest["display_name"]):
+        errors.append("display_name: must be non-empty text")
+    _check_pattern(errors, manifest, "organization", ORGANIZATION, "a GitHub organization name")
+    _check_pattern(errors, manifest, "domain", DOMAIN, "a lower-case domain name, such as example.com")
+    _check_pattern(errors, manifest, "zone_id", ZONE_ID, "a Cloudflare zone ID (32 hex characters)")
+    if "email_on_domain" in manifest and not isinstance(manifest["email_on_domain"], bool):
+        errors.append("email_on_domain: must be true or false")
+    _check_pattern(errors, manifest, "state_bucket", BUCKET, "an R2 bucket name (3 to 63 of a-z, 0-9 and -)")
+    _check_pattern(errors, manifest, "pages_project", PAGES_PROJECT,
+                   "a Cloudflare Pages project name (1 to 58 of a-z, 0-9 and -)")
+    if "quicken_customer" in manifest and not _text(manifest["quicken_customer"]):
+        errors.append("quicken_customer: must be non-empty text")
+    if "authorization" in manifest:
+        _check_authorization(errors, manifest["authorization"])
+    if "github_apps" in manifest:
+        _check_roles(errors, "github_apps", manifest["github_apps"])
+    onepassword = manifest.get("onepassword", {})
+    if not isinstance(onepassword, dict):
+        errors.append("onepassword: must be an object")
+        onepassword = {}
+    for key in sorted(set(onepassword) - set(ONEPASSWORD_KEYS)):
+        errors.append(f"onepassword.{key}: unknown field")
+    if "vault" in onepassword and not _text(onepassword["vault"]):
+        errors.append("onepassword.vault: must be a non-empty name")
+    for key in ("environments", "service_accounts"):
+        if key in onepassword:
+            _check_roles(errors, f"onepassword.{key}", onepassword[key])
+    items = onepassword.get("items", {})
+    if not isinstance(items, dict):
+        errors.append("onepassword.items: must be an object")
+        items = {}
+    for key in sorted(set(items) - set(ITEM_KEYS)):
+        errors.append(f"onepassword.items.{key}: unknown item")
+    for key in ITEM_KEYS:
+        if key in items and not _text(items[key]):
+            errors.append(f"onepassword.items.{key}: must be a non-empty title")
+    if errors:
+        return errors
+    # Checks on the resolved names, which only make sense once the fields above are well formed.
+    resolved = _resolve(manifest)
+    for role in ROLES:
+        name = resolved["github_apps"][role]
+        if len(name) > APP_NAME_LIMIT:
+            errors.append(f"github_apps.{role}: {name!r} is longer than GitHub's {APP_NAME_LIMIT}-character limit")
+    titles = {}
+    for key, title in resolved["onepassword"]["items"].items():
+        titles.setdefault(title, []).append(key)
+    for title, keys in sorted(titles.items()):
+        if len(keys) > 1:
+            errors.append(f"onepassword.items: {', '.join(keys)} share the title {title!r}")
+    environments = resolved["onepassword"]["environments"]
+    if environments["plan"] == environments["deploy"]:
+        errors.append("onepassword.environments: plan and deploy must differ")
+    return errors
+
+
+def _resolve(manifest):
+    code = manifest["code"]
+    organization = manifest["organization"]
+    onepassword = manifest.get("onepassword", {})
+    apps = {role: f"{code} OpenTofu {ROLE_TITLES[role]}" for role in ROLES}
+    apps.update(manifest.get("github_apps", {}))
+    environments = {role: f"{code} CI - {ROLE_TITLES[role]}" for role in ROLES}
+    environments.update(onepassword.get("environments", {}))
+    service_accounts = {role: f"{code} OpenTofu {ROLE_TITLES[role]}" for role in ROLES}
+    service_accounts.update(onepassword.get("service_accounts", {}))
+    items = {
+        "r2-state": f"Cloudflare - {code} - OpenTofu State",
+        "cloudflare-read": f"Cloudflare - {code} - OpenTofu Plan",
+        "cloudflare-write": f"Cloudflare - {code} - OpenTofu Deploy",
+        "passphrase": f"OpenTofu {EM_DASH} {code} {EM_DASH} State Encryption",
+    }
+    for key, role in SERVICE_ACCOUNT_ITEMS.items():
+        items[key] = f"Service Account Auth Token: {service_accounts[role]}"
+    for key, role in APP_ITEMS.items():
+        items[key] = f"GitHub App {EN_DASH} {apps[role]}"
+    items.update(onepassword.get("items", {}))
+    resolved = {
+        "code": code,
+        "display_name": manifest["display_name"],
+        "organization": organization,
+        "domain": manifest["domain"],
+        "zone_id": manifest.get("zone_id"),
+        "email_on_domain": manifest["email_on_domain"],
+        "onepassword": {
+            "vault": onepassword.get("vault", manifest["display_name"]),
+            "environments": environments,
+            "service_accounts": service_accounts,
+            "items": {key: items[key] for key in ITEM_KEYS},
+        },
+        "github_apps": apps,
+        "state_bucket": manifest.get("state_bucket", f"{organization}-opentofu-state"),
+        "pages_project": manifest.get("pages_project", organization),
+        "authorization": manifest["authorization"],
+        "quicken_customer": manifest.get("quicken_customer"),
+    }
+    return resolved
+
+
+def resolve(manifest):
+    """The manifest with every default filled in. Raises ManifestError listing every schema error."""
+    errors = validate(manifest)
+    if errors:
+        raise ManifestError("The client manifest is invalid:\n" + "\n".join(f"  - {e}" for e in errors))
+    return _resolve(manifest)
+
+
+def load(path):
+    """Read, validate and resolve the manifest at path."""
+    return resolve(_read(path))
+
+
+def _read(path):
+    try:
+        with open(path, encoding="utf-8") as source:
+            return json.load(source)
+    except OSError as error:
+        raise ManifestError(f"Can't read the client manifest {path}: {error.strerror}")
+    except ValueError as error:
+        raise ManifestError(f"The client manifest {path} is not valid JSON: {error}")
+
+
+def get(resolved, key):
+    value = resolved
+    for part in key.split("."):
+        if not isinstance(value, dict) or part not in value:
+            raise ManifestError(f"The manifest has no field {key}.")
+        value = value[part]
+    return value
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(dest="command", required=True)
+    for name in ("validate", "resolve"):
+        commands.add_parser(name).add_argument("path")
+    command = commands.add_parser("get")
+    command.add_argument("path")
+    command.add_argument("key")
+    args = parser.parse_args(argv)
+    try:
+        if args.command == "validate":
+            errors = validate(_read(args.path))
+            for error in errors:
+                print(error)
+            return 1 if errors else 0
+        resolved = load(args.path)
+        if args.command == "resolve":
+            print(json.dumps(resolved, indent=2, ensure_ascii=False))
+        elif args.command == "get":
+            value = get(resolved, args.key)
+            print(value if isinstance(value, str) else json.dumps(value, ensure_ascii=False))
+    except ManifestError as error:
+        print(error, file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
