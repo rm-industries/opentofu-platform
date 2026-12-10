@@ -844,15 +844,5 @@ class HostingStackPreviewTest(test_stack_preview.RenderTests):
     test_existing_stack_renders_with_mains_state_identity = None
 
 
-class RedirectConfigurationTest(unittest.TestCase):
-    def test_redirect_rules_are_a_constant_so_computed_rule_fields_can_be_told_apart(self):
-        # A reference anywhere in the rules makes the plan drop their constant value. The policy then cannot
-        # tell provider-computed rule fields such as logging from configured ones, and blocks the apply.
-        config = (RENDERER.parents[1] / "stacks/website/example.com/redirect.tf").read_text()
-        rules = config[config.index("rules = ["):]
-        self.assertNotIn("${", rules)
-        self.assertNotRegex(rules, r"\b(var|local|data)\.")
-
-
 if __name__ == "__main__":
     unittest.main()

@@ -73,7 +73,7 @@ class ZonePlanPolicyTest(unittest.TestCase):
             ("website apex", "cloudflare_dns_record", {**RECORD, "type": "CNAME", "content": "x.pages.dev"}, "blocked"),
             ("www", "cloudflare_dns_record", {**RECORD, "name": "www.example.com", "type": "A"}, "blocked"),
             ("another host's TXT", "cloudflare_dns_record", {**RECORD, "name": "x.example.com"}, "blocked"),
-            ("another zone's TXT", "cloudflare_dns_record", {**RECORD, "name": "example.com"}, "blocked"),
+            ("another zone's TXT", "cloudflare_dns_record", {**RECORD, "name": "example.net"}, "blocked"),
             ("ruleset", "cloudflare_ruleset", {"kind": "zone", "phase": "http_request_dynamic_redirect"}, "blocked"),
             ("Pages project", "cloudflare_pages_project", {"name": "example-site"}, "blocked"),
         ):

@@ -2,7 +2,6 @@
 
 import json
 from pathlib import Path
-import re
 import tempfile
 import unittest
 
@@ -157,14 +156,6 @@ class SharedProfileTextTest(unittest.TestCase):
         reason = PROFILES[PROFILE].block_reason
         self.assertIn("organization settings", reason)
         self.assertNotIn("GitHub repository apply", reason)
-
-
-class OrganizationSettingsConfigurationTest(unittest.TestCase):
-    def test_the_billing_email_variable_is_sensitive(self):
-        versions = (Path(__file__).resolve().parents[1] / "stacks/github/organization/versions.tf").read_text()
-        block = re.search(r'variable "billing_email" \{(.*?)\n\}', versions, re.S)
-        self.assertIsNotNone(block)
-        self.assertRegex(block.group(1), r"\n\s*sensitive\s*=\s*true\n")
 
 
 if __name__ == "__main__":

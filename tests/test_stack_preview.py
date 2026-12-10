@@ -284,10 +284,10 @@ class EmptyRegistryPreviewTests(PreviewHarness):
         self.assertFalse((self.folder / "request").exists())
 
 
-NEW_STACK = "example-zone"
+NEW_STACK = "example-net-zone"
 NEW_ENTRY = {
-    "root": "stacks/cloudflare/zone/example.com",
-    "state_identity": "cloudflare-zone-example-com",
+    "root": "stacks/cloudflare/zone/example.net",
+    "state_identity": "cloudflare-zone-example-net",
     "credential_profile": "cloudflare-zone",
 }
 
@@ -303,7 +303,7 @@ class NewStackPreviewTests(PreviewHarness):
         self.assertEqual(self.outputs()["count"], "3")
         self.assertEqual(matrix[NEW_STACK], {
             "id": NEW_STACK, "root": NEW_ENTRY["root"], "state_identity": NEW_ENTRY["state_identity"],
-            "state_group": "opentofu-state-cloudflare-zone-example-com",
+            "state_group": "opentofu-state-cloudflare-zone-example-net",
             "credential_profile": "cloudflare-zone", "plan_environment": "tofu-plan",
         })
 
