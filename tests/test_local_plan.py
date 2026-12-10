@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import tempfile
 import time
@@ -18,12 +19,21 @@ FAKES = Path(__file__).resolve().parent / "fakes"
 STACK = "example-website"
 STACK_ROOT = "stacks/website/example.com"
 ENVIRONMENT = "fixture-plan-environment"
+CLIENT_REPOSITORY = "example-org/example-client"
+# The client's tofu-plan GitHub environment variables, as `gh api` lists them.
+PLAN_VARIABLES = {
+    "R2_STATE_ENDPOINT": "https://github-variable.r2.cloudflarestorage.com",
+    "CLOUDFLARE_ACCOUNT_ID": ACCOUNT, "CLOUDFLARE_ZONE_ID": "0" * 32,
+    "ORGANIZATION_BILLING_EMAIL": "billing@example.com",
+}
+EXPORTED = ("R2_STATE_ENDPOINT", "TF_VAR_cloudflare_account_id", "TF_VAR_cloudflare_zone_id",
+            "ORGANIZATION_BILLING_EMAIL")
 # Every value the fake 1Password Environment loads. None may ever be printed.
 SECRETS = ("fixture-state-key", "fixture-state-secret", "fixture-state-passphrase", "fixture-cloudflare-token",
            "Zml4dHVyZQ==", ACCOUNT_SECRET)
 
 
-class LocalPlanTest(unittest.TestCase):
+class LocalPlanHarness(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
@@ -34,7 +44,7 @@ class LocalPlanTest(unittest.TestCase):
         self.temp = self.folder / "tmp"
         self.temp.mkdir()
 
-    def run_plan(self, *args, **overrides):
+    def environment(self, **overrides):
         env = {
             "PATH": f"{FAKES}{os.pathsep}{os.environ['PATH']}", "HOME": str(self.folder), "LANG": "C.UTF-8",
             "TMPDIR": str(self.temp), "OPENTOFU_CLIENT_ROOT": str(self.client),
@@ -44,8 +54,13 @@ class LocalPlanTest(unittest.TestCase):
             # The plan GitHub environment's variables, which the operator exports.
             "R2_STATE_ENDPOINT": "https://fixture-account.r2.cloudflarestorage.com",
             "TF_VAR_cloudflare_account_id": ACCOUNT, "TF_VAR_cloudflare_zone_id": ZONE,
+            "ORGANIZATION_BILLING_EMAIL": "billing@example.com",
             **overrides,
         }
+        return {name: value for name, value in env.items() if value is not None}
+
+    def run_plan(self, *args, **overrides):
+        env = self.environment(**overrides)
         started = time.monotonic()
         result = subprocess.run(["bash", str(SCRIPT), *args], env=env, capture_output=True, text=True, timeout=60)
         result.elapsed = time.monotonic() - started
@@ -55,6 +70,21 @@ class LocalPlanTest(unittest.TestCase):
         path = self.folder / f"{name}.log"
         return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
 
+    def github_environment(self, variables=PLAN_VARIABLES):
+        responses = self.folder / "gh.json"
+        responses.write_text(json.dumps({
+            f"repos/{CLIENT_REPOSITORY}/environments/tofu-plan/variables?per_page=30": [{
+                "total_count": len(variables),
+                "variables": [{"name": name, "value": value} for name, value in variables.items()],
+            }],
+        }))
+        return {"FAKE_GH_REPOSITORY": CLIENT_REPOSITORY, "FAKE_GH_RESPONSES": str(responses)}
+
+    def plans(self):
+        return [entry for entry in self.log("tofu") if entry["command"] == "plan"]
+
+
+class LocalPlanTest(LocalPlanHarness):
     def test_a_signed_in_plan_prints_only_the_sanitized_result(self):
         result = self.run_plan(STACK, ENVIRONMENT)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -108,6 +138,119 @@ class LocalPlanTest(unittest.TestCase):
         for secret in SECRETS:
             self.assertNotIn(secret, result.stdout + result.stderr)
         self.assertEqual(list(self.temp.iterdir()), [])
+
+
+class PlanVariablesTest(LocalPlanHarness):
+    """The plan GitHub environment's non-secret variables come from the operator's shell or, failing that, from the
+    client repository's `tofu-plan` environment through gh."""
+
+    def test_unexported_variables_are_read_from_the_client_repositorys_tofu_plan_environment(self):
+        result = self.run_plan(STACK, ENVIRONMENT, **self.github_environment(), **dict.fromkeys(EXPORTED))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        [plan] = self.plans()
+        self.assertEqual((plan["state_endpoint"], plan["zone_id"]),
+                         (PLAN_VARIABLES["R2_STATE_ENDPOINT"], PLAN_VARIABLES["CLOUDFLARE_ZONE_ID"]))
+
+    def test_exported_variables_win_over_the_github_environment(self):
+        result = self.run_plan(STACK, ENVIRONMENT, **self.github_environment())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        [plan] = self.plans()
+        self.assertEqual((plan["state_endpoint"], plan["zone_id"]),
+                         ("https://fixture-account.r2.cloudflarestorage.com", ZONE))
+
+    def test_an_unreadable_github_environment_fails_clearly_before_calling_1password(self):
+        result = self.run_plan(STACK, ENVIRONMENT, **dict.fromkeys(EXPORTED))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Could not read the tofu-plan GitHub environment's variables", result.stderr)
+        self.assertIn("R2_STATE_ENDPOINT", result.stderr)
+        self.assertEqual(self.log("op"), [])
+
+
+class HostileEnvironmentTest(LocalPlanHarness):
+    """The 1Password Environment's values reach the inner stages, so none of them may change what runs."""
+
+    def test_bash_env_and_shellopts_from_the_environment_neither_run_code_nor_trace_secrets(self):
+        hook = self.folder / "hook.sh"
+        hook.write_text(f"touch {self.folder / 'hook-ran'}\n")
+        result = self.run_plan(STACK, ENVIRONMENT, FAKE_OP_EXTRA=json.dumps({
+            "BASH_ENV": str(hook), "SHELLOPTS": "xtrace",
+        }))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((self.folder / "hook-ran").exists())
+        for secret in SECRETS:
+            self.assertNotIn(secret, result.stdout + result.stderr)
+
+    def test_the_environment_cannot_redirect_the_stack_profile_or_ready_file(self):
+        decoy = self.folder / "decoy-ready"
+        result = self.run_plan(STACK, ENVIRONMENT, FAKE_OP_EXTRA=json.dumps({
+            "STACK_ID": "github-organization", "STACK_ROOT": "stacks/github/organization",
+            "CREDENTIAL_PROFILE": "github-repositories", "LOCAL_PLAN_READY": str(decoy),
+        }))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual({Path(plan["stack"]) for plan in self.plans()}, {self.client / STACK_ROOT})
+        self.assertIn(f"### OpenTofu local plan for `{STACK}`", result.stdout)
+        self.assertFalse(decoy.exists())
+
+
+class InternalStageTest(LocalPlanHarness):
+    def test_the_internal_stages_refuse_to_run_without_the_outer_stages_marker(self):
+        private = self.folder / "private"
+        private.mkdir()
+        for stage in ("--loaded", "--plan"):
+            with self.subTest(stage=stage):
+                result = self.run_plan(stage, str(private), STACK, STACK_ROOT, "website-hosting",
+                                       LOCAL_PLAN_STAGE="forged")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("internal stage", result.stderr)
+                self.assertEqual(self.log("tofu"), [])
+
+
+class StoppingTest(LocalPlanHarness):
+    """A hung 1Password is stopped for certain, and an interrupted run cleans up after its children."""
+
+    def op_pid(self):
+        path = self.folder / "op.pid"
+        deadline = time.monotonic() + 20
+        while not (path.exists() and path.read_text().strip()):
+            self.assertLess(time.monotonic(), deadline, "op never started")
+            time.sleep(0.1)
+        return int(path.read_text())
+
+    def assert_stopped(self, pid):
+        deadline = time.monotonic() + 5
+        while True:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                return
+            self.assertLess(time.monotonic(), deadline, "op is still running")
+            time.sleep(0.1)
+
+    def test_a_1password_that_ignores_sigterm_is_killed_after_the_grace_period(self):
+        result = self.run_plan(STACK, ENVIRONMENT, FAKE_OP_SESSION="stubborn", LOCAL_PLAN_OP_TIMEOUT="1",
+                               LOCAL_PLAN_KILL_GRACE="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertLess(result.elapsed, 15)
+        self.assertIn("1Password is locked or not signed in", result.stderr)
+        self.assert_stopped(self.op_pid())
+        self.assertEqual(list(self.temp.iterdir()), [])
+
+    def test_sigterm_and_sigint_stop_the_run_with_their_exit_status_and_clean_up(self):
+        for sent, status in ((signal.SIGTERM, 143), (signal.SIGINT, 130)):
+            with self.subTest(signal=sent):
+                (self.folder / "op.pid").unlink(missing_ok=True)
+                process = subprocess.Popen(
+                    ["bash", str(SCRIPT), STACK, ENVIRONMENT], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                    env=self.environment(FAKE_OP_SESSION="stubborn", LOCAL_PLAN_OP_TIMEOUT="60",
+                                         LOCAL_PLAN_KILL_GRACE="1"),
+                )
+                self.addCleanup(process.kill)
+                pid = self.op_pid()
+                process.send_signal(sent)
+                process.communicate(timeout=20)
+                self.assertEqual(process.returncode, status)
+                self.assert_stopped(pid)
+                self.assertEqual(list(self.temp.iterdir()), [])
 
 
 if __name__ == "__main__":

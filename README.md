@@ -162,14 +162,14 @@ The preview caller doesn't run on title or body edits. The delete and repository
 `scripts/local-plan.sh` plans one stack of a client checkout on your machine with the plan credentials, and prints only the sanitized result CI would show. Use it in place of reading 1Password env files: nothing is ever sourced as shell.
 
 ```sh
-export R2_STATE_ENDPOINT=... TF_VAR_cloudflare_account_id=... TF_VAR_cloudflare_zone_id=...
-# The organization stack also needs ORGANIZATION_BILLING_EMAIL.
 OPENTOFU_CLIENT_ROOT=/path/to/client /path/to/opentofu-platform/scripts/local-plan.sh <stack-id> <plan-environment-id>
 ```
 
-- The plan 1Password Environment's ID comes from the second argument or `OP_ENVIRONMENT_ID`. The variables are the `tofu-plan` GitHub environment's, and `R2_STATE_REGION` defaults to `auto`.
+- The plan 1Password Environment's ID comes from the second argument or `OP_ENVIRONMENT_ID`.
+- The plan's non-secret variables (`R2_STATE_ENDPOINT`, `TF_VAR_cloudflare_account_id`, `TF_VAR_cloudflare_zone_id` and `ORGANIZATION_BILLING_EMAIL`) come from your shell when exported. Any you don't export are read with `gh` from the client repository's `tofu-plan` GitHub environment (its `R2_STATE_ENDPOINT`, `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_ZONE_ID` and `ORGANIZATION_BILLING_EMAIL` variables). The repository is `OPENTOFU_CLIENT_REPOSITORY` (`owner/name`) or the one `gh repo view` finds in the checkout. If `gh` can't read them, the command stops and says which to export. `R2_STATE_REGION` defaults to `auto`.
 - Credentials load as in CI: `op run --environment` starts the platform's credential loader, which runs the private plan and the sanitized rendering. The saved plan, its JSON and the OpenTofu log stay in a private temporary directory that is removed on exit. A failed step names the step, never its output.
-- If 1Password doesn't load the Environment within `LOCAL_PLAN_OP_TIMEOUT` seconds (default 45), the command stops with "1Password is locked or not signed in". Unlock the app or run `op signin`, check the Environment ID, and try again.
+- The Environment's values can't change what runs: the stack, its root and credential profile travel as arguments, and the inner stages run in a bash that ignores `BASH_ENV` and `SHELLOPTS`, with tracing off. The inner stages refuse to run unless the command itself started them.
+- If 1Password doesn't load the Environment within `LOCAL_PLAN_OP_TIMEOUT` seconds (default 45), the command stops with "1Password is locked or not signed in". Unlock the app or run `op signin`, check the Environment ID, and try again. A stopped `op` and everything under it gets SIGTERM, then SIGKILL after `LOCAL_PLAN_KILL_GRACE` seconds (default 5). Interrupting the command does the same and exits 130 (Ctrl-C) or 143 (SIGTERM).
 - Use a platform checkout at the tag the client pins, so the local policy matches CI's.
 
 ## Sample client
