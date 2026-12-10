@@ -39,7 +39,7 @@ TOP_LEVEL = REQUIRED + (
     "cloudflare_tokens", "quicken_customer",
 )
 # The Cloudflare API tokens the bootstrap creates: the R2 state token and the read and write tokens.
-TOKEN_KEYS = ("state", "read", "write")
+TOKEN_KEYS = ("state", "read", "write", "website")
 ONEPASSWORD_KEYS = ("vault", "environments", "service_accounts", "items", "item_categories")
 AUTHORIZATION_KEYS = ("approver", "date", "scope", "agreement_link")
 
@@ -285,7 +285,8 @@ def _resolve(manifest):
     environments.update(onepassword.get("environments", {}))
     service_accounts = {role: f"{code} OpenTofu {ROLE_TITLES[role]}" for role in ROLES}
     service_accounts.update(onepassword.get("service_accounts", {}))
-    tokens = {key: f"{code} OpenTofu {key}" for key in TOKEN_KEYS}
+    tokens = {key: f"{code} OpenTofu {key}" for key in ("state", "read", "write")}
+    tokens["website"] = f"{manifest['organization']} website Pages deploy"
     tokens.update(manifest.get("cloudflare_tokens", {}))
     names = _Names(code, apps, service_accounts)
     items = {}

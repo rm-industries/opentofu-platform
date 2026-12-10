@@ -46,7 +46,8 @@
   "cloudflare_tokens": {
     "state": "EX OpenTofu state",
     "read": "EX OpenTofu read",
-    "write": "EX OpenTofu write"
+    "write": "EX OpenTofu write",
+    "website": "example-org website Pages deploy"
   },
   "authorization": {
     "approver": "Alex Example",
