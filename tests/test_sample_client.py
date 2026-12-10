@@ -18,6 +18,7 @@ import registry_fixture  # noqa: F401  Puts the CI modules on the import path.
 from test_organization_settings import ENABLED, SETTINGS, organization_plan
 from test_website_hosting_plan import ACCOUNT, ACCOUNT_SECRET, ZONE, creation_plan
 from workflow_harness import PLATFORM_REPOSITORY, PLATFORM_SHA, Harness, WorkflowError
+from workflow_yaml import load
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -261,6 +262,17 @@ class SampleClientStackTest(unittest.TestCase):
 
 
 class SampleClientCallerTest(unittest.TestCase):
+    def test_the_preview_reruns_only_when_the_code_or_main_changes(self):
+        # Delete and repository-risk opt-ins live in reviews and comments, so no gate reads the PR's title or body.
+        # Editing either must not re-run a credentialed plan. A PR retargeted to main is previewed on its next push
+        # or the next push to main, and merge approval holds until then.
+        caller = load((CALLERS / "opentofu-preview.yml").read_text())
+        self.assertEqual(caller["on"], {
+            "pull_request_target": {"branches": ["main"], "types": ["opened", "reopened", "synchronize"]},
+            "push": {"branches": ["main"]},
+        })
+        self.assertNotIn("edited", (ROOT / "README.md").read_text())
+
     def test_the_readme_shows_the_sample_clients_plan_caller(self):
         caller = (CALLERS / "opentofu-plan.yml").read_text()
         caller = caller[caller.index("name:"):]

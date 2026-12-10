@@ -2,9 +2,10 @@
 name: OpenTofu PR preview
 
 on:
+  # Not `edited`: no gate reads the PR's title or body, so editing them must not re-run a credentialed plan.
   pull_request_target:
     branches: [main]
-    types: [opened, reopened, synchronize, edited]
+    types: [opened, reopened, synchronize]
   push:
     branches: [main]
 

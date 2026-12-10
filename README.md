@@ -20,7 +20,7 @@ A client repository calls four workflows. Copy the callers from [`examples/clien
 | Platform workflow | Caller file in the client | Caller triggers |
 | --- | --- | --- |
 | `opentofu-plan.yml` | `.github/workflows/opentofu-plan.yml` (required path) | `push` to `main`, `workflow_dispatch` |
-| `opentofu-preview.yml` | `.github/workflows/opentofu-preview.yml` (required path) | `pull_request_target` to `main` (`opened`, `reopened`, `synchronize`, `edited`), `push` to `main` |
+| `opentofu-preview.yml` | `.github/workflows/opentofu-preview.yml` (required path) | `pull_request_target` to `main` (`opened`, `reopened`, `synchronize`), `push` to `main` |
 | `opentofu-apply.yml` | any | `workflow_dispatch` |
 | `opentofu-adoption.yml` | any | `workflow_dispatch` |
 
@@ -112,6 +112,8 @@ Each caller job grants exactly what the called jobs ask for. A job never gets mo
 - `stacks/`, each stack with its `.terraform.lock.hcl`
 
 Every job runs only from `main`. The preview plans each eligible same-repository PR's test merge with the plan credentials, and reads the registry and client configuration from `main`. Fork PRs are never previewed.
+
+The preview caller doesn't run on title or body edits. The delete and repository-risk opt-ins are reviews and comments, so no gate reads the PR's text, and an edit shouldn't re-run a credentialed plan. A PR retargeted to `main` is previewed on its next push or the next push to `main`. Merge approval holds until a matching preview exists.
 
 ## Sample client
 
