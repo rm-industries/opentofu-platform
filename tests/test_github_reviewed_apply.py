@@ -254,6 +254,25 @@ class GithubReviewedApplyTest(unittest.TestCase):
                 self.assertEqual(rollout_policy(data, PROFILE), expected)
                 self.assertEqual(len(fingerprint(filename, PROFILE, "fixture-key")), 64)
 
+    def test_a_real_public_repository_create_needs_only_the_repository_risk_opt_in(self):
+        # A plan the pinned provider produced for a new public repository through the module, with
+        # its provider schema. The provider leaves the unconfigured nested blocks (pages,
+        # security_and_analysis and template) unknown until apply.
+        fixture = Path(__file__).resolve().parent / "fixtures" / "repository-create" / "plan.json"
+        data = json.loads(fixture.read_text())
+        data["_provider_schemas"] = json.loads(fixture.with_name("provider-schema.json").read_text())["provider_schemas"]
+        self.assertEqual(rollout_policy(data, PROFILE), "repository-risk")
+        self.assertEqual(len(fingerprint(fixture, PROFILE, "fixture-key")), 64)
+
+    def test_an_unknown_nested_block_the_configuration_sets_stays_material(self):
+        fixture = Path(__file__).resolve().parent / "fixtures" / "repository-create" / "plan.json"
+        data = json.loads(fixture.read_text())
+        data["_provider_schemas"] = json.loads(fixture.with_name("provider-schema.json").read_text())["provider_schemas"]
+        call = data["configuration"]["root_module"]["module_calls"]["example_repository"]
+        resource = next(item for item in call["module"]["resources"] if item["address"] == "github_repository.this")
+        resource["expressions"]["security_and_analysis"] = [{"references": ["var.security", "var"]}]
+        self.assertEqual(rollout_policy(data, PROFILE), "blocked")
+
     def test_module_repository_changes_preserve_existing_guardrails(self):
         private = {"name": "infrastructure", "visibility": "private"}
         public = {**private, "visibility": "public"}

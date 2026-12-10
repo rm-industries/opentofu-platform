@@ -221,6 +221,10 @@ def change_unknowns(plan, resource, profile=None):
     if not attributes and change["actions"] in (["create"], ["delete", "create"], ["create", "delete"]):
         computed_only |= COMPUTED_IDENTIFIERS
     computed_only |= set(bound_unknowns(plan, resource, profile))
+    # Provider schemas don't mark nested blocks computed. A block the configuration doesn't set,
+    # such as a new repository's security_and_analysis, only ever holds values the provider chose.
+    if configured is not None:
+        computed_only |= set(schema.get("block", {}).get("block_types", {})) - configured
     expressions = configured_expressions(plan, resource.get("address", "")) or {}
     nested_computed = profile in PROFILES and PROFILES[profile].computed_nested_unknowns
     kept = {}
