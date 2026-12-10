@@ -8,6 +8,8 @@ This repository is public. Never add a client's names, domains, account, zone, A
 - Bootstrap: `scripts/bootstrap/`, parameterized by the `BOOTSTRAP_*` variables.
 - Workflows: `.github/workflows/opentofu-*.yml`, reusable. Each starts with a `platform` job that resolves the called commit from the OIDC token, and the other jobs run the CI code from `.opentofu-platform`, a checkout of that commit. The scripts read the client from the working directory, or `OPENTOFU_CLIENT_ROOT`.
 - Sample client: `examples/client`, run end to end by `tests/test_sample_client.py` through `tests/workflow_harness.py` and the fakes in `tests/fakes/`. `tests/workflow_yaml.py` reads the workflows.
+- Preview guardrails: `.github/ci/preview.py select` fails a PR that changes behaviour inputs (`BEHAVIOUR_INPUTS`, `BEHAVIOUR_DIRECTORIES`) and a registered stack's root together ("land the policy change first"). The `fork-notice` job in `opentofu-preview.yml` comments on fork PRs; it stays credential-free with no checkout. Tests: `PolicyFirstPreviewTests` in `tests/test_stack_preview.py`, and the policy-first and fork tests in `tests/test_sample_client.py`.
+- Local plans: `scripts/local-plan.sh` runs `op run --environment` into `with-stack-credentials.sh`, then the private plan and `post_merge_plan.py ... 'local plan'`. Point operators to it whenever they need a plan outside CI, in place of reading 1Password env files. Tests: `tests/test_local_plan.py`, with the fake `op`'s `FAKE_OP_SESSION` states.
 - Tests: `tests/`. `tests/registry_fixture.py` points the CI code at a temporary stack registry and the fixture client config.
 
 Run the tests:

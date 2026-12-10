@@ -142,9 +142,35 @@ Each caller job grants exactly what the called jobs ask for. A job never gets mo
 - `.opentofu-version`, the OpenTofu version its stacks pin
 - `stacks/`, each stack with its `.terraform.lock.hcl`
 
-Every job runs only from `main`. The preview plans each eligible same-repository PR's test merge with the plan credentials, and reads the registry and client configuration from `main`. Fork PRs are never previewed.
+Every job runs only from `main`. The preview plans each eligible same-repository PR's test merge with the plan credentials, and reads the registry and client configuration from `main`.
+
+Fork PRs are never previewed or planned, because client repositories are public and a plan reads credentials. When a fork PR is opened or reopened, the preview workflow comments to say so. That job has no environment and no secrets, holds only `pull-requests: write`, and checks out nothing, so no PR code runs. A maintainer can push the change to a branch in the repository to get a preview.
+
+### Land the policy change first
+
+A PR preview runs the workflows, platform tag and client configuration from `main`, never the PR's. A PR that changes both of these groups would be judged by the policy it replaces, so its preview fails with "land the policy change first" and a comment naming both groups of changed paths:
+
+- **Behaviour inputs:** anything under `.github/workflows/` (including the pinned platform tag), `opentofu-client.json`, and the credential profiles.
+- **Stack configuration:** anything under a registered stack's root, including a stack the PR adds to the registry.
+
+Merge the behaviour change in its own PR, then update the configuration PR. A PR that changes only one group is previewed as usual. A change to `opentofu-stacks.json` alone is neither: new stacks follow the registry's own rules. When GitHub can't list every changed file, the preview fails rather than guess.
 
 The preview caller doesn't run on title or body edits. The delete and repository-risk opt-ins are reviews and comments, so no gate reads the PR's text, and an edit shouldn't re-run a credentialed plan. A PR retargeted to `main` is previewed on its next push or the next push to `main`. Merge approval holds until a matching preview exists.
+
+### Planning locally
+
+`scripts/local-plan.sh` plans one stack of a client checkout on your machine with the plan credentials, and prints only the sanitized result CI would show. Use it in place of reading 1Password env files: nothing is ever sourced as shell.
+
+```sh
+export R2_STATE_ENDPOINT=... TF_VAR_cloudflare_account_id=... TF_VAR_cloudflare_zone_id=...
+# The organization stack also needs ORGANIZATION_BILLING_EMAIL.
+OPENTOFU_CLIENT_ROOT=/path/to/client /path/to/opentofu-platform/scripts/local-plan.sh <stack-id> <plan-environment-id>
+```
+
+- The plan 1Password Environment's ID comes from the second argument or `OP_ENVIRONMENT_ID`. The variables are the `tofu-plan` GitHub environment's, and `R2_STATE_REGION` defaults to `auto`.
+- Credentials load as in CI: `op run --environment` starts the platform's credential loader, which runs the private plan and the sanitized rendering. The saved plan, its JSON and the OpenTofu log stay in a private temporary directory that is removed on exit. A failed step names the step, never its output.
+- If 1Password doesn't load the Environment within `LOCAL_PLAN_OP_TIMEOUT` seconds (default 45), the command stops with "1Password is locked or not signed in". Unlock the app or run `op signin`, check the Environment ID, and try again.
+- Use a platform checkout at the tag the client pins, so the local policy matches CI's.
 
 ## Sample client
 
