@@ -1,4 +1,4 @@
-"""Load the block-style YAML subset the workflows use, so tests can read them without a YAML package.
+"""Hand-rolled loader for the block-style YAML subset the workflows use: the tests need no third-party package.
 
 Supported: nested mappings and sequences by indentation, `|` and `>` block scalars, quoted and plain scalars,
 inline `[a, b]` and `{}`, and comments. Keys stay strings, so `on` is never read as a boolean.
