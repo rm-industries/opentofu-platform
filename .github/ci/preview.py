@@ -12,7 +12,7 @@ import sys
 import time
 from urllib.parse import quote
 
-from deployment import sha256
+from deployment import paginated, sha256
 from plan_policy import PROFILES, rollout_policy
 from stacks import ID, load_profiles, load_stacks, stack_entry
 
@@ -61,11 +61,6 @@ def api(endpoint, *args):
         ["gh", "api", endpoint, *args], capture_output=True, check=True, text=True,
     )
     return json.loads(result.stdout) if result.stdout else None
-
-
-def paginated(endpoint):
-    """Every item of a paginated list endpoint, flattened across pages."""
-    return [item for page in api(endpoint, "--paginate", "--slurp") for item in page]
 
 
 def output(name, value):
@@ -120,8 +115,7 @@ def is_preview_comment(comment):
 
 
 def existing_comment(repo, number):
-    pages = api(f"repos/{repo}/issues/{number}/comments", "--paginate", "--slurp")
-    comments = [comment for page in pages for comment in page if is_preview_comment(comment)]
+    comments = [comment for comment in paginated(f"repos/{repo}/issues/{number}/comments") if is_preview_comment(comment)]
     if len(comments) > 1:
         raise PreviewError("Multiple automation preview comments need maintainer review.")
     return comments[0] if comments else None
@@ -144,8 +138,7 @@ def targets():
     if os.environ["GITHUB_EVENT_NAME"] == "pull_request_target":
         pulls = [event()["pull_request"]]
     else:
-        pages = api(f"repos/{repo}/pulls?state=open&per_page=100", "--paginate", "--slurp")
-        pulls = [pull for page in pages for pull in page]
+        pulls = paginated(f"repos/{repo}/pulls?state=open&per_page=100")
     repo_id = int(os.environ["GITHUB_REPOSITORY_ID"])
     matches = [
         {"number": int(pull["number"])} for pull in pulls
@@ -341,10 +334,10 @@ def evidence_retained(repo, number, evidence, stacks):
     run = api(root)
     if run["run_attempt"] != attempt or run.get("conclusion") in {"cancelled", "timed_out", "stale"}:
         return False
-    pages = api(f"{root}/artifacts?per_page=100", "--paginate", "--slurp")
+    artifacts = paginated(f"{root}/artifacts?per_page=100", "artifacts")
     now = datetime.now(timezone.utc)
     names = {f"preview-{number}-{attempt}-{name}" for name in stacks}
-    matches = [artifact for page in pages for artifact in page["artifacts"] if artifact["name"] in names]
+    matches = [artifact for artifact in artifacts if artifact["name"] in names]
     return (
         len(matches) == len(names) and {artifact["name"] for artifact in matches} == names
         and all(retained(artifact, now) for artifact in matches)

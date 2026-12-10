@@ -29,8 +29,10 @@ def download(endpoint, *args):
     return subprocess.run(["gh", "api", endpoint, *args], check=True, capture_output=True).stdout
 
 
-def pages(endpoint, field):
-    return [item for page in api(endpoint, "--paginate", "--slurp") for item in page[field]]
+def paginated(endpoint, key=None):
+    """Every item of a paginated list endpoint, flattened across pages. `key` names the list inside each page when
+    the endpoint wraps it in an object, as the Actions endpoints do."""
+    return [item for page in api(endpoint, "--paginate", "--slurp") for item in (page[key] if key else page)]
 
 
 def current_main():
@@ -138,7 +140,7 @@ def validate_artifact(now):
     ):
         raise DeploymentError("The artifact does not belong to the selected successful main OpenTofu plan run and attempt.")
 
-    jobs = pages(f"{root}/runs/{run_id}/attempts/{run['run_attempt']}/jobs?per_page=100", "jobs")
+    jobs = paginated(f"{root}/runs/{run_id}/attempts/{run['run_attempt']}/jobs?per_page=100", "jobs")
     job_name = f"Plan {os.environ['STACK_ID']}"
     plan_jobs = [
         job for job in jobs if job["name"] == job_name or job["name"].endswith(f" / {job_name}")
@@ -160,10 +162,10 @@ def reject_superseded(root, selected_run, selected_artifact):
     selected_time = datetime.fromisoformat(selected_artifact["created_at"].replace("Z", "+00:00"))
     workflow = Path(WORKFLOW).name
     sha = selected_run["head_sha"]
-    for run in pages(f"{root}/workflows/{workflow}/runs?branch=main&head_sha={sha}&per_page=100", "workflow_runs"):
+    for run in paginated(f"{root}/workflows/{workflow}/runs?branch=main&head_sha={sha}&per_page=100", "workflow_runs"):
         if run["event"] not in {"push", "workflow_dispatch"} or run["head_sha"] != sha:
             continue
-        for artifact in pages(f"{root}/runs/{run['id']}/artifacts?per_page=100", "artifacts"):
+        for artifact in paginated(f"{root}/runs/{run['id']}/artifacts?per_page=100", "artifacts"):
             if (
                 artifact["id"] != selected_artifact["id"] and names.fullmatch(artifact["name"])
                 and datetime.fromisoformat(artifact["created_at"].replace("Z", "+00:00")) >= selected_time
