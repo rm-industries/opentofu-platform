@@ -62,6 +62,37 @@ Call every workflow at the same release tag, such as `@v0.1.0`, and upgrade all 
 
 The platform's scripts always come from the commit the workflow was called at. A reusable workflow can't see its own ref, so each one starts with a `platform` job. It reads the `job_workflow_ref` and `job_workflow_sha` claims from the job's OIDC token, and every other job checks out the platform at exactly that repository and commit, into `.opentofu-platform` beside the client checkout. The `platform` job holds only `id-token: write`, runs no client code and never prints the token. This is why every caller grants `id-token: write`.
 
+### Upgrading
+
+A client upgrades by changing the tag in all four callers in one PR, for example `@v0.1.0` to `@v0.2.0`. Read the release notes first: a release can add an input, a variable or a permission the callers must grant, and the PR should make those changes too.
+
+What to check on the upgrade PR:
+
+- **The PR preview still runs the old tag.** `pull_request_target` runs the caller from `main`, so the preview comment comes from the current tag, not the proposed one. It should show no changes for every stack, because the PR changes no stack. A change there is drift that predates the upgrade: resolve it first.
+- **The diff touches only the callers**, plus whatever the release notes ask for, and every `uses:` names the same tag.
+- **After merging,** the push to `main` runs the plan at the new tag. Check that run: each stack's summary should show no changes, or exactly the changes the release notes announce. The next PR's preview is the first one at the new tag.
+
+Dependabot can open the upgrade PR. Add [`.github/dependabot.yml`](examples/client/.github/dependabot.yml) to the client; it bumps the pinned tag in every caller in one PR when the platform publishes a release:
+
+```yaml
+# Opens one PR when the platform publishes a new release tag, bumping every caller's
+# `uses: rm-industries/opentofu-platform/...@<tag>` together.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      opentofu-platform:
+        patterns:
+          - rm-industries/opentofu-platform*
+```
+
+### What this CI proves, and what it doesn't
+
+The **Sample client** check runs the workflows in `tests/workflow_harness.py`, not on GitHub Actions. It proves the published interface, the selection, the preview rendering and the policy, with a fake `op`, `gh` and `tofu` and an OIDC token the harness mints. It doesn't prove GitHub's own behaviour across organizations: that nested `./.github/workflows/...` calls resolve to the platform at the called commit, that a job's environment secrets and variables take precedence over what the caller passes, and that real OIDC tokens carry the `job_workflow_ref` and `job_workflow_sha` the `platform` job expects. The first client to adopt a release proves those, with its first plan and preview runs.
+
 ### Inputs
 
 | Workflow | Input | Type | Meaning |
@@ -117,7 +148,7 @@ The preview caller doesn't run on title or body edits. The delete and repository
 
 ## Sample client
 
-[`examples/client`](examples/client) is a minimal client repository: a registry, the client configuration, an organization stack, a website hosting stack and the four callers. The **Sample client** check validates its stacks and runs it through the reusable workflows with `tests/workflow_harness.py`. The harness checks each call against the workflow's declared inputs, secrets and permissions, then runs the jobs with a fake `op`, `gh` and `tofu`, so stack selection, the PR preview comment and the policy classification run end to end without credentials.
+[`examples/client`](examples/client) is a minimal client repository: a registry, the client configuration, an organization stack, a website hosting stack, the four callers and a Dependabot configuration. The **Sample client** check validates its stacks and runs it through the reusable workflows with `tests/workflow_harness.py`. The harness checks each call against the workflow's declared inputs, secrets and permissions, then runs the jobs with a fake `op`, `gh` and `tofu`, so stack selection, the PR preview comment and the policy classification run end to end without credentials.
 
 ## Client configuration
 
@@ -165,4 +196,4 @@ bash tests/check-private-tofu-plan.sh   # OpenTofu from .opentofu-version, and j
 
 This repository is public. Client repositories consume it, and nothing flows back, so fixtures use only `example.com`, `example-org` and `example-site`. CI fails on a real email address, and gitleaks scans every pull request. When code comes over from a client repository, run `tests/test_no_client_data.py` locally with `CLIENT_DATA_DENYLIST` set to that client's names and IDs.
 
-Pull requests must pass the **Formatting and OpenTofu**, **Unit tests**, **Sample client** and **Secret scanning** checks.
+Pull requests must pass the **Formatting and OpenTofu**, **Unit tests**, **Sample client** and **Secret scanning** checks. The same checks run on every push to `main` and on every `v*` tag, so each release tag a client pins was validated as tagged.

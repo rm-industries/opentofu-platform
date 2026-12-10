@@ -278,6 +278,14 @@ class SampleClientCallerTest(unittest.TestCase):
         caller = caller[caller.index("name:"):]
         self.assertIn(f"```yaml\n{caller}```", (ROOT / "README.md").read_text())
 
+    def test_dependabot_bumps_the_pinned_platform_tag_and_the_readme_shows_how(self):
+        text = (CLIENT / ".github/dependabot.yml").read_text()
+        config = load(text)
+        self.assertEqual(config["version"], 2)
+        self.assertEqual([(update["package-ecosystem"], update["directory"]) for update in config["updates"]],
+                         [("github-actions", "/")])
+        self.assertIn(f"```yaml\n{text}```", (ROOT / "README.md").read_text())
+
     def test_a_caller_must_pin_the_platform_tag_and_grant_what_the_workflow_needs(self):
         harness = Harness(self, CLIENT, github("workflow_dispatch"), VARIABLES, ENVIRONMENTS, tag="v9.9.9")
         with self.assertRaisesRegex(WorkflowError, "at v9.9.9"):
