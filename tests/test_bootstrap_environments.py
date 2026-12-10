@@ -24,9 +24,9 @@ ITEMS = [
     {"id": "itemr2", "title": "Cloudflare - EX - OpenTofu State"},
     {"id": "itemcfread", "title": "Cloudflare - EX - OpenTofu Plan"},
     {"id": "itemcfwrite", "title": "Cloudflare - EX - OpenTofu Deploy"},
-    {"id": "itemplan", "title": "GitHub App – EX OpenTofu Plan"},
-    {"id": "itemdeploy", "title": "GitHub App – EX OpenTofu Deploy"},
-    {"id": "itempass", "title": "OpenTofu — EX — State Encryption"},
+    {"id": "itemplan", "title": "GitHub App - EX OpenTofu Plan"},
+    {"id": "itemdeploy", "title": "GitHub App - EX OpenTofu Deploy"},
+    {"id": "itempass", "title": "OpenTofu - EX - State Encryption"},
 ]
 
 # Answers `item list`, `read`, `environment secret list/create/edit`; logs every call.
@@ -127,7 +127,7 @@ class EnvironmentSyncTest(unittest.TestCase):
             },
         )
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("GitHub App – EX OpenTofu Plan", result.stderr)
+        self.assertIn("GitHub App - EX OpenTofu Plan", result.stderr)
         self.assertNotIn('"environment", "secret", "create"', log.read_text())
 
 

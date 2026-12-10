@@ -176,7 +176,7 @@ class ResolveTest(unittest.TestCase):
         self.assertEqual(resolved["onepassword"]["environments"], {"plan": "EX CI - Plan", "deploy": "EX CI - Apply"})
         self.assertEqual(resolved["github_apps"], {"plan": "EX Infra Plan", "deploy": "EX OpenTofu Deploy"})
         # Item titles that embed an App name follow its override.
-        self.assertEqual(resolved["onepassword"]["items"]["plan-app"], "GitHub App – EX Infra Plan")
+        self.assertEqual(resolved["onepassword"]["items"]["plan-app"], "GitHub App - EX Infra Plan")
 
     def test_an_invalid_manifest_does_not_resolve(self):
         manifest = minimal()
@@ -185,7 +185,7 @@ class ResolveTest(unittest.TestCase):
             client_manifest.resolve(manifest)
 
 
-# Characters that look like a dash. Each rule allows exactly one kind of dash, and none of the others.
+# Characters that look like a dash. Names and titles allow only the ASCII hyphen-minus, and only as ' - '.
 LOOK_ALIKES = {
     "U+2010 hyphen": "\u2010", "U+2011 non-breaking hyphen": "\u2011", "U+2012 figure dash": "\u2012",
     "U+2013 en dash": "\u2013", "U+2014 em dash": "\u2014", "U+2015 horizontal bar": "\u2015",
@@ -219,12 +219,12 @@ class NamingCheckTest(unittest.TestCase):
         self.assertEqual(client_manifest.check_names(client_manifest.resolve(manifest)), [])
 
     def test_a_machine_credential_title_needs_hyphens(self):
-        for title in ("Cloudflare — EX — OpenTofu Plan", "Cloudflare – EX – OpenTofu Plan", "Cloudflare EX OpenTofu Plan",
-                      "Cloudflare - OTHER - OpenTofu Plan"):
+        for title in ("Cloudflare \u2014 EX \u2014 OpenTofu Plan", "Cloudflare \u2013 EX \u2013 OpenTofu Plan",
+                      "Cloudflare EX OpenTofu Plan", "Cloudflare - OTHER - OpenTofu Plan"):
             with self.subTest(title):
                 self.assertEqual(client_manifest.check_names(with_items(cloudflare_read=title)), [
-                    f"onepassword.items.cloudflare-read: {title!r} is a machine credential: "
-                    "write it '<Service> - EX - <Purpose>' with ASCII hyphens only",
+                    f"onepassword.items.cloudflare-read: {title!r} must be '<Subject> - EX - <Purpose>', "
+                    "with ASCII hyphens only",
                 ])
 
     def test_a_machine_credential_title_rejects_every_look_alike_dash(self):
@@ -233,15 +233,15 @@ class NamingCheckTest(unittest.TestCase):
                           f"Cloud{dash}flare - EX - OpenTofu Plan"):
                 with self.subTest(dash=name, title=title):
                     self.assertEqual(client_manifest.check_names(with_items(cloudflare_read=title)), [
-                        f"onepassword.items.cloudflare-read: {title!r} is a machine credential: "
-                        "write it '<Service> - EX - <Purpose>' with ASCII hyphens only",
+                        f"onepassword.items.cloudflare-read: {title!r} must be '<Subject> - EX - <Purpose>', "
+                        "with ASCII hyphens only",
                     ])
 
     def test_an_environment_name_needs_hyphens(self):
         manifest = minimal()
-        manifest["onepassword"] = {"environments": {"plan": "EX CI — Plan"}}
+        manifest["onepassword"] = {"environments": {"plan": "EX CI \u2014 Plan"}}
         self.assertEqual(client_manifest.check_names(client_manifest.resolve(manifest)), [
-            "onepassword.environments.plan: 'EX CI — Plan' is a machine name: "
+            "onepassword.environments.plan: 'EX CI \u2014 Plan' is a machine name: "
             "write it 'EX CI - <Role>' with an ASCII hyphen only",
         ])
 
@@ -266,23 +266,22 @@ class NamingCheckTest(unittest.TestCase):
     def test_an_environment_role_may_be_renamed(self):
         self.assertEqual(with_environment(deploy="EX CI - Apply"), [])
 
-    def test_the_passphrase_title_needs_em_dashes(self):
-        for title in ("OpenTofu - EX - State Encryption", "OpenTofu – EX – State Encryption"):
+    def test_the_passphrase_title_needs_hyphens(self):
+        for title in ("OpenTofu \u2014 EX \u2014 State Encryption", "OpenTofu \u2013 EX \u2013 State Encryption",
+                      "OpenTofu - OTHER - State Encryption"):
             with self.subTest(title):
                 self.assertEqual(client_manifest.check_names(with_items(passphrase=title)), [
-                    f"onepassword.items.passphrase: {title!r} is a human, recovery or passphrase title: "
-                    "write it '<Subject> — EX — <Purpose>' with em dashes only",
+                    f"onepassword.items.passphrase: {title!r} must be '<Subject> - EX - <Purpose>', "
+                    "with ASCII hyphens only",
                 ])
 
     def test_the_passphrase_title_rejects_every_look_alike_dash(self):
-        for name, dash in {"U+002D hyphen-minus": "-", **LOOK_ALIKES}.items():
-            if dash == "—":
-                continue
-            for title in (f"OpenTofu {dash} EX {dash} State Encryption", f"OpenTofu — EX — State{dash}Encryption"):
+        for name, dash in LOOK_ALIKES.items():
+            for title in (f"OpenTofu {dash} EX {dash} State Encryption", f"OpenTofu - EX - State{dash}Encryption"):
                 with self.subTest(dash=name, title=title):
                     self.assertEqual(client_manifest.check_names(with_items(passphrase=title)), [
-                        f"onepassword.items.passphrase: {title!r} is a human, recovery or passphrase title: "
-                        "write it '<Subject> — EX — <Purpose>' with em dashes only",
+                        f"onepassword.items.passphrase: {title!r} must be '<Subject> - EX - <Purpose>', "
+                        "with ASCII hyphens only",
                     ])
 
     def test_each_item_has_its_conventional_category(self):
@@ -310,41 +309,40 @@ class NamingCheckTest(unittest.TestCase):
                     "'Service Account Auth Token: EX OpenTofu Plan'",
                 ])
 
-    def test_a_github_app_item_uses_an_en_dash(self):
-        for title in ("GitHub App - EX OpenTofu Deploy", "GitHub App — EX OpenTofu Deploy", "EX OpenTofu Deploy"):
+    def test_a_github_app_item_uses_a_hyphen(self):
+        for title in ("GitHub App \u2013 EX OpenTofu Deploy", "GitHub App \u2014 EX OpenTofu Deploy",
+                      "GitHub App: EX OpenTofu Deploy", "EX OpenTofu Deploy"):
             with self.subTest(title):
                 self.assertEqual(client_manifest.check_names(with_items(deploy_app=title)), [
                     f"onepassword.items.deploy-app: {title!r} must be the SECURE_NOTE title "
-                    "'GitHub App – EX OpenTofu Deploy', with one en dash and no other dash",
+                    "'GitHub App - EX OpenTofu Deploy', with one ASCII hyphen and no other dash",
                 ])
 
     def test_a_github_app_item_rejects_every_look_alike_dash(self):
-        for name, dash in {"U+002D hyphen-minus": "-", **LOOK_ALIKES}.items():
-            if dash == "–":
-                continue
+        for name, dash in LOOK_ALIKES.items():
             with self.subTest(dash=name):
                 title = f"GitHub App {dash} EX OpenTofu Deploy"
                 self.assertEqual(client_manifest.check_names(with_items(deploy_app=title)), [
                     f"onepassword.items.deploy-app: {title!r} must be the SECURE_NOTE title "
-                    "'GitHub App – EX OpenTofu Deploy', with one en dash and no other dash",
+                    "'GitHub App - EX OpenTofu Deploy', with one ASCII hyphen and no other dash",
                 ])
 
-    def test_a_github_app_title_has_no_dash_besides_its_en_dash(self):
+    def test_a_github_app_title_has_no_dash_besides_its_hyphen(self):
         for name, dash in {"U+002D hyphen-minus": "-", **LOOK_ALIKES}.items():
             with self.subTest(dash=name):
                 manifest = minimal()
                 manifest["github_apps"] = {"deploy": f"EX OpenTofu{dash}Deploy"}
-                title = f"GitHub App – EX OpenTofu{dash}Deploy"
+                title = f"GitHub App - EX OpenTofu{dash}Deploy"
                 self.assertEqual(client_manifest.check_names(client_manifest.resolve(manifest)), [
                     f"onepassword.items.deploy-app: {title!r} must be the SECURE_NOTE title "
-                    f"{title!r}, with one en dash and no other dash",
+                    f"{title!r}, with one ASCII hyphen and no other dash",
                 ])
 
     def test_every_violation_is_reported(self):
         violations = client_manifest.check_names(with_items(
-            r2_state="Cloudflare — EX — OpenTofu State",
-            passphrase="OpenTofu - EX - State Encryption",
-            plan_app="GitHub App - EX OpenTofu Plan",
+            r2_state="Cloudflare \u2014 EX \u2014 OpenTofu State",
+            passphrase="OpenTofu \u2014 EX \u2014 State Encryption",
+            plan_app="GitHub App \u2013 EX OpenTofu Plan",
         ))
         self.assertEqual([v.split(":")[0] for v in violations], [
             "onepassword.items.r2-state", "onepassword.items.passphrase", "onepassword.items.plan-app",
@@ -378,12 +376,12 @@ class CommandLineTest(unittest.TestCase):
 
     def test_get_prints_one_resolved_name(self):
         result = run_cli("get", self.write(minimal()), "onepassword.items.passphrase")
-        self.assertEqual(result.stdout, "OpenTofu — EX — State Encryption\n")
+        self.assertEqual(result.stdout, "OpenTofu - EX - State Encryption\n")
 
     def test_check_names_prints_every_violation_and_fails(self):
         manifest = minimal()
-        manifest["onepassword"] = {"items": {"passphrase": "OpenTofu - EX - State Encryption",
-                                             "cloudflare-read": "Cloudflare — EX — OpenTofu Plan"}}
+        manifest["onepassword"] = {"items": {"passphrase": "OpenTofu \u2014 EX \u2014 State Encryption",
+                                             "cloudflare-read": "Cloudflare \u2014 EX \u2014 OpenTofu Plan"}}
         result = run_cli("check-names", self.write(manifest))
         self.assertEqual(result.returncode, 1)
         self.assertEqual(len(result.stdout.splitlines()), 2, result.stdout)

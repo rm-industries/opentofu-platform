@@ -237,9 +237,9 @@ A minimal manifest holds only the required fields. Every other name is derived f
 | `onepassword.service_accounts.plan`, `.deploy` | no | `<CODE> OpenTofu Plan`, `<CODE> OpenTofu Deploy` | |
 | `onepassword.items.r2-state` | no | `Cloudflare - <CODE> - OpenTofu State` | Machine credential, `API_CREDENTIAL`. |
 | `onepassword.items.cloudflare-read`, `cloudflare-write` | no | `Cloudflare - <CODE> - OpenTofu Plan`, `… Deploy` | Machine credentials, `API_CREDENTIAL`. |
-| `onepassword.items.passphrase` | no | `OpenTofu — <CODE> — State Encryption` | Passphrase, `PASSWORD`. |
+| `onepassword.items.passphrase` | no | `OpenTofu - <CODE> - State Encryption` | Passphrase, `PASSWORD`. |
 | `onepassword.items.plan-service-account`, `deploy-service-account` | no | `Service Account Auth Token: <service account>` | 1Password's own title, `API_CREDENTIAL`. |
-| `onepassword.items.plan-app`, `deploy-app` | no | `GitHub App – <App name>` | GitHub App, `SECURE_NOTE`. |
+| `onepassword.items.plan-app`, `deploy-app` | no | `GitHub App - <App name>` | GitHub App, `SECURE_NOTE`. |
 | `onepassword.item_categories.<item>` | no | the item's category above | A 1Password item category. The naming check accepts only the item's own category. |
 | `github_apps.plan`, `.deploy` | no | `<CODE> OpenTofu Plan`, `<CODE> OpenTofu Deploy` | At most 34 characters, GitHub's limit. |
 | `state_bucket` | no | `<organization>-opentofu-state` | An R2 bucket name. |
@@ -253,12 +253,12 @@ Any name can be overridden. Titles that embed another name follow its override: 
 
 **The naming check** enforces the vault convention, and reports every violation:
 
-- Environment names are `<CODE> CI - <Role>`, with an ASCII hyphen-minus.
-- Machine-credential titles are `<Service> - <CODE> - <Purpose>`, split on ASCII ` - ` only.
-- Human, recovery and passphrase titles are `<Subject> — <CODE> — <Purpose>`, split on ` — ` (em dash) only.
+- Every name and title uses the ASCII hyphen-minus (`-`), which every keyboard has, and is split on ` - ` only.
+- Environment names are `<CODE> CI - <Role>`.
+- Machine-credential, human, recovery and passphrase titles are `<Subject> - <CODE> - <Purpose>`.
 - A service-account token keeps 1Password's own title, `Service Account Auth Token: <service account>`.
-- A GitHub App's credentials are titled `GitHub App – <App name>`, with one en dash.
-- Each rule allows only its own dash. No part of a title may hold any other dash or look-alike: a hyphen, en or em dash, minus sign (U+2212), non-breaking hyphen, small or fullwidth hyphen-minus, or any other Unicode dash.
+- A GitHub App's credentials are titled `GitHub App - <App name>`.
+- No part of a name or title may hold a dash or look-alike: a hyphen, en or em dash, minus sign (U+2212), non-breaking hyphen, small or fullwidth hyphen-minus, or any other Unicode dash.
 - Each item has its category: Cloudflare credentials and service-account tokens are `API_CREDENTIAL`, the passphrase is `PASSWORD`, and GitHub App items are `SECURE_NOTE`. The wizard creates each item with the category the manifest resolves.
 
 **The authorization** may be `"missing"`, so technical work can start before the agreement is signed. `authorization` prints `recorded` or `missing`. A missing agreement is a warning by default. With `--require`, it is refused (exit 1). Onboarding phases warn, and handover requires it.

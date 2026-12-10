@@ -19,11 +19,11 @@
       "r2-state": "Cloudflare - EX - OpenTofu State",
       "cloudflare-read": "Cloudflare - EX - OpenTofu Plan",
       "cloudflare-write": "Cloudflare - EX - OpenTofu Deploy",
-      "passphrase": "OpenTofu — EX — State Encryption",
+      "passphrase": "OpenTofu - EX - State Encryption",
       "plan-service-account": "Service Account Auth Token: EX OpenTofu Plan",
       "deploy-service-account": "Service Account Auth Token: EX OpenTofu Deploy",
-      "plan-app": "GitHub App – EX OpenTofu Plan",
-      "deploy-app": "GitHub App – EX OpenTofu Deploy"
+      "plan-app": "GitHub App - EX OpenTofu Plan",
+      "deploy-app": "GitHub App - EX OpenTofu Deploy"
     },
     "item_categories": {
       "r2-state": "API_CREDENTIAL",

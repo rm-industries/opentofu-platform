@@ -136,7 +136,7 @@ class RoleNamesTest(unittest.TestCase):
 class VaultItemTitleTest(unittest.TestCase):
     def test_titles_follow_the_vault_naming_convention(self):
         expected = {
-            "passphrase": "OpenTofu \u2014 EX \u2014 State Encryption",
+            "passphrase": "OpenTofu - EX - State Encryption",
             "cloudflare-read": "Cloudflare - EX - OpenTofu Plan",
             "cloudflare-write": "Cloudflare - EX - OpenTofu Deploy",
             "r2-state": "Cloudflare - EX - OpenTofu State",

@@ -13,11 +13,11 @@
   • GitHub then opens the example-org/infrastructure page with ?code=…&state=… in the address bar.
   • Copy the whole address-bar URL. The code works once, within an hour.
   [dry run] ask: Paste the URL (hidden):
-  [dry run] exchange the code and store the App's ID and private key in the vault item 'GitHub App – EX OpenTofu Plan'
+  [dry run] exchange the code and store the App's ID and private key in the vault item 'GitHub App - EX OpenTofu Plan'
   Install the App on every example-org repository:
   ↗ open https://github.com/apps/<PLAN_APP_SLUG>/installations/new
   • Choose example-org → All repositories → Install.
-  [dry run] record the installation ID in the vault item 'GitHub App – EX OpenTofu Plan'
+  [dry run] record the installation ID in the vault item 'GitHub App - EX OpenTofu Plan'
 
   EX OpenTofu Deploy
   [dry run] write a local form that posts the EX OpenTofu Deploy App manifest to GitHub
@@ -27,9 +27,9 @@
   • GitHub then opens the example-org/infrastructure page with ?code=…&state=… in the address bar.
   • Copy the whole address-bar URL. The code works once, within an hour.
   [dry run] ask: Paste the URL (hidden):
-  [dry run] exchange the code and store the App's ID and private key in the vault item 'GitHub App – EX OpenTofu Deploy'
+  [dry run] exchange the code and store the App's ID and private key in the vault item 'GitHub App - EX OpenTofu Deploy'
   Install the App on every example-org repository:
   ↗ open https://github.com/apps/<DEPLOY_APP_SLUG>/installations/new
   • Choose example-org → All repositories → Install.
-  [dry run] record the installation ID in the vault item 'GitHub App – EX OpenTofu Deploy'
+  [dry run] record the installation ID in the vault item 'GitHub App - EX OpenTofu Deploy'
 

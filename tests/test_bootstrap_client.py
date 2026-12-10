@@ -55,9 +55,9 @@ class BootstrapHelperClientTest(unittest.TestCase):
             "r2-state": "Cloudflare - ZZ - OpenTofu State",
             "cloudflare-read": "Cloudflare - ZZ - OpenTofu Plan",
             "cloudflare-write": "Cloudflare - ZZ - OpenTofu Deploy",
-            "plan-app": "GitHub App – ZZ OpenTofu Plan",
-            "deploy-app": "GitHub App – ZZ OpenTofu Deploy",
-            "passphrase": "OpenTofu — ZZ — State Encryption",
+            "plan-app": "GitHub App - ZZ OpenTofu Plan",
+            "deploy-app": "GitHub App - ZZ OpenTofu Deploy",
+            "passphrase": "OpenTofu - ZZ - State Encryption",
             "plan-service-account": "Service Account Auth Token: ZZ OpenTofu Plan",
             "deploy-service-account": "Service Account Auth Token: ZZ OpenTofu Deploy",
         }.items():
@@ -87,7 +87,7 @@ class BootstrapHelperClientTest(unittest.TestCase):
         manifest = write_manifest(self, {**OTHER_CLIENT, "github_apps": {"plan": "ZZ Infra Plan"},
                                          "onepassword": {"environments": {"plan": "ZZ CI - Preview"}}})
         self.assertEqual(json.loads(helper_output("manifest", "plan", manifest=manifest))["name"], "ZZ Infra Plan")
-        self.assertEqual(helper_output("item-title", "plan-app", manifest=manifest), "GitHub App – ZZ Infra Plan\n")
+        self.assertEqual(helper_output("item-title", "plan-app", manifest=manifest), "GitHub App - ZZ Infra Plan\n")
         self.assertEqual(helper_output("role", "plan", "op_environment_name", manifest=manifest), "ZZ CI - Preview")
 
     def test_the_app_manifest_points_at_the_manifests_repository(self):
@@ -115,7 +115,7 @@ class BootstrapHelperClientTest(unittest.TestCase):
 
     def test_an_unconventional_manifest_is_refused_with_every_problem(self):
         manifest = write_manifest(self, {**OTHER_CLIENT, "onepassword": {"items": {
-            "passphrase": "OpenTofu - ZZ - State Encryption", "plan-app": "GitHub App - ZZ OpenTofu Plan"}}})
+            "passphrase": "OpenTofu \u2014 ZZ \u2014 State Encryption", "plan-app": "GitHub App \u2013 ZZ OpenTofu Plan"}}})
         result = run_helper("item-title", "r2-state", manifest=manifest)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("onepassword.items.passphrase", result.stderr)
@@ -214,7 +214,7 @@ class WizardClientTest(unittest.TestCase):
 
     def test_the_wizard_refuses_an_unconventional_manifest(self):
         manifest = write_manifest(self, {**OTHER_CLIENT, "onepassword": {"items": {
-            "passphrase": "OpenTofu - ZZ - State Encryption"}}})
+            "passphrase": "OpenTofu \u2014 ZZ \u2014 State Encryption"}}})
         result = run_bash(f'bash "{WIZARD}" --manifest "{manifest}" --dry-run')
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("onepassword.items.passphrase", result.stdout + result.stderr)
@@ -240,14 +240,14 @@ class WizardPassphraseTest(unittest.TestCase):
         arguments = result.stderr.splitlines()
         self.assertIn("--category", arguments)
         self.assertEqual(arguments[arguments.index("--category") + 1], "password")
-        self.assertIn("OpenTofu — ZZ — State Encryption", arguments)
+        self.assertIn("OpenTofu - ZZ - State Encryption", arguments)
 
 
 class NoHardCodedNamesTest(unittest.TestCase):
     """Every naming default lives in scripts/client_manifest.py; the bootstrap only reads the manifest."""
 
     PATTERNS = (
-        r"OpenTofu (Plan|Deploy|State)", r"CI - ", "GitHub App –", "Service Account Auth Token",
+        r"OpenTofu (Plan|Deploy|State)", r"CI - ", "GitHub App -", "Service Account Auth Token",
         r"Cloudflare - ", "State Encryption", "example-org", r"\bEX\b", r"BOOTSTRAP_(ORGANIZATION|CODE|VAULT_NAME)",
         r"opentofu-state", r"OpenTofu (state|read|write)", r"/infrastructure\b", r"(?i)category[ =]+[\"']?(password|api_credential|secure_note)",
     )

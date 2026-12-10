@@ -57,8 +57,6 @@ DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 REPOSITORY = re.compile(r"(?!\.\.?$)[A-Za-z0-9._-]{1,100}")
 
 HYPHEN = "-"
-EN_DASH = "\u2013"
-EM_DASH = "\u2014"
 # Characters that are not dash punctuation (Unicode Pd) but look like a dash.
 DASH_LOOK_ALIKES = frozenset("\u00ad\u02d7\u2043\u207b\u208b\u2212\u2796")
 
@@ -76,18 +74,10 @@ def _split(title, dash):
 
 
 
-def _machine_rule(title, names, purpose):
+def _coded_rule(title, names, _):
     parts = _split(title, HYPHEN)
     if not parts or len(parts) != 3 or parts[1] != names.code:
-        return (f"is a machine credential: write it '<Service> - {names.code} - <Purpose>' "
-                "with ASCII hyphens only")
-
-
-def _passphrase_rule(title, names, _):
-    parts = _split(title, EM_DASH)
-    if not parts or len(parts) != 3 or parts[1] != names.code:
-        return (f"is a human, recovery or passphrase title: write it "
-                f"'<Subject> {EM_DASH} {names.code} {EM_DASH} <Purpose>' with em dashes only")
+        return f"must be '<Subject> - {names.code} - <Purpose>', with ASCII hyphens only"
 
 
 def _service_account_title(names, role):
@@ -101,14 +91,14 @@ def _service_account_rule(title, names, role):
 
 
 def _app_title(names, role):
-    return f"GitHub App {EN_DASH} {names.apps[role]}"
+    return f"GitHub App - {names.apps[role]}"
 
 
 def _app_rule(title, names, role):
     expected = _app_title(names, role)
-    parts = _split(title, EN_DASH)
+    parts = _split(title, HYPHEN)
     if title != expected or not parts or len(parts) != 2:
-        return f"must be the SECURE_NOTE title {expected!r}, with one en dash and no other dash"
+        return f"must be the SECURE_NOTE title {expected!r}, with one ASCII hyphen and no other dash"
 
 
 # The names an item's default title and rule draw on.
@@ -118,9 +108,8 @@ _Names = collections.namedtuple("_Names", "code apps service_accounts")
 ItemKind = collections.namedtuple("ItemKind", "default rule category")
 ITEM_KINDS = {
     "machine credential": ItemKind(lambda names, purpose: f"Cloudflare - {names.code} - OpenTofu {purpose}",
-                                   _machine_rule, "API_CREDENTIAL"),
-    "passphrase": ItemKind(lambda names, _: f"OpenTofu {EM_DASH} {names.code} {EM_DASH} State Encryption",
-                           _passphrase_rule, "PASSWORD"),
+                                   _coded_rule, "API_CREDENTIAL"),
+    "passphrase": ItemKind(lambda names, _: f"OpenTofu - {names.code} - State Encryption", _coded_rule, "PASSWORD"),
     # 1Password creates these items itself, with its own title.
     "service-account token": ItemKind(_service_account_title, _service_account_rule, "API_CREDENTIAL"),
     "GitHub App": ItemKind(_app_title, _app_rule, "SECURE_NOTE"),
@@ -341,14 +330,13 @@ def resolve(manifest):
 def check_names(resolved):
     """Every naming-convention violation in a resolved manifest, as "field: problem" strings.
 
-    - Environments are '<CODE> CI - <Role>' and machine credentials '<Service> - <CODE> - <Purpose>',
-      split on ASCII ' - ' only.
-    - Human, recovery and passphrase titles are '<Subject> — <CODE> — <Purpose>', split on ' — ' only.
+    - Every name and title is split on ASCII ' - ' only.
+    - Environments are '<CODE> CI - <Role>'; machine credentials and the passphrase are
+      '<Subject> - <CODE> - <Purpose>'.
     - Service-account tokens keep 1Password's own title, 'Service Account Auth Token: <service account>'.
-    - GitHub App credentials are SECURE_NOTE items titled 'GitHub App – <App name>', with one en dash.
+    - GitHub App credentials are SECURE_NOTE items titled 'GitHub App - <App name>'.
 
-    Each rule allows its own dash and no other: no part may hold a hyphen, en dash, em dash, minus sign or any
-    other character that looks like a dash.
+    No part may hold a hyphen, en dash, em dash, minus sign or any other character that looks like a dash.
     """
     code = resolved["code"]
     onepassword = resolved["onepassword"]
