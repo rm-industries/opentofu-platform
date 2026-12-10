@@ -8,6 +8,9 @@ bootstrap wizard, the onboarding skills) reads names through `resolve()`.
     python3 scripts/client_manifest.py check-names PATH     naming-convention violations, every one; exit 1 if any
     python3 scripts/client_manifest.py resolve PATH         the manifest with every default filled in, as JSON
     python3 scripts/client_manifest.py get PATH KEY         one resolved value, such as onepassword.vault
+    python3 scripts/client_manifest.py authorization PATH [--require]
+        prints "recorded" or "missing". A missing agreement is a warning (exit 0) unless --require is given,
+        when it is refused (exit 1): onboarding phases warn, and handover requires it.
 """
 
 import argparse
@@ -292,6 +295,9 @@ def main(argv=None):
     command = commands.add_parser("get")
     command.add_argument("path")
     command.add_argument("key")
+    command = commands.add_parser("authorization")
+    command.add_argument("path")
+    command.add_argument("--require", action="store_true")
     args = parser.parse_args(argv)
     try:
         if args.command == "validate":
@@ -307,6 +313,15 @@ def main(argv=None):
             for violation in violations:
                 print(violation)
             return 1 if violations else 0
+        elif args.command == "authorization":
+            if resolved["authorization"] != MISSING:
+                print("recorded")
+                return 0
+            print(MISSING)
+            if args.require:
+                print("The client's written authorization is missing; refusing to continue.", file=sys.stderr)
+                return 1
+            print("warning: the client's written authorization is missing.", file=sys.stderr)
         elif args.command == "get":
             value = get(resolved, args.key)
             print(value if isinstance(value, str) else json.dumps(value, ensure_ascii=False))

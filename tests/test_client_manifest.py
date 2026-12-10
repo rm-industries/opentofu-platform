@@ -243,6 +243,20 @@ class CommandLineTest(unittest.TestCase):
         self.assertEqual(len(result.stdout.splitlines()), 2, result.stdout)
         self.assertEqual(run_cli("check-names", str(FIXTURE)).returncode, 0)
 
+    def test_authorization_reports_a_recorded_agreement(self):
+        result = run_cli("authorization", str(FIXTURE), "--require")
+        self.assertEqual((result.returncode, result.stdout), (0, "recorded\n"))
+
+    def test_a_missing_agreement_warns_by_default(self):
+        result = run_cli("authorization", self.write(minimal()))
+        self.assertEqual((result.returncode, result.stdout), (0, "missing\n"))
+        self.assertIn("warning", result.stderr)
+
+    def test_a_missing_agreement_is_refused_when_required(self):
+        result = run_cli("authorization", self.write(minimal()), "--require")
+        self.assertEqual((result.returncode, result.stdout), (1, "missing\n"))
+        self.assertIn("refusing", result.stderr)
+
     def test_an_unreadable_manifest_fails_cleanly(self):
         result = run_cli("resolve", "/nonexistent/client.json")
         self.assertEqual(result.returncode, 1)
