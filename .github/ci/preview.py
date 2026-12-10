@@ -38,6 +38,12 @@ INVALID_ENTRY = (
     "This new registry entry is invalid, so it was not planned. It needs a well-formed ID and state identity, "
     "a root under `stacks/`, and a credential profile defined on `main`."
 )
+# Paths in a client repository that change how previews and plans behave. A preview always runs main's
+# workflows, platform tag and policy inputs, so a PR that changes these together with stack configuration would
+# be judged by the wrong policy. The stack registry has its own new-stack rules and is not one of them.
+BEHAVIOUR_INPUTS = ("opentofu-client.json", "credential-profiles.json", ".github/ci/credential-profiles.json")
+BEHAVIOUR_DIRECTORIES = (".github/workflows/",)
+MAX_LISTED_PATHS = 20
 COLLIDING_ENTRY = (
     "This new stack was not planned. Its root or state identity is already used by a stack on `main` "
     "or by another new stack in this PR. Give each stack a unique root and state identity."
@@ -231,6 +237,53 @@ def preview_stacks(proposed):
     return planned, rejected
 
 
+def changed_paths(repo, number, pull):
+    """Every path the PR adds, changes, removes or renames from. Fails closed when GitHub truncates the list."""
+    pages = api(f"repos/{repo}/pulls/{number}/files?per_page=100", "--paginate", "--slurp")
+    files = [file for page in pages for file in page]
+    if len(files) != pull["changed_files"]:
+        raise PreviewError("GitHub did not list every changed file, so the policy-first rule cannot be checked.")
+    return sorted({
+        path for file in files for path in (file["filename"], file.get("previous_filename")) if isinstance(path, str)
+    })
+
+
+def policy_first_conflict(paths, stacks):
+    """The behaviour inputs and the stack configuration a PR changes, when it changes both."""
+    roots = [stack["root"].rstrip("/") + "/" for stack in stacks.values()]
+    behaviour = [
+        path for path in paths if path in BEHAVIOUR_INPUTS or path.startswith(BEHAVIOUR_DIRECTORIES)
+    ]
+    configuration = [path for path in paths if any(path.startswith(root) for root in roots)]
+    return (behaviour, configuration) if behaviour and configuration else None
+
+
+def listed(paths):
+    lines = [f"- `{path}`" for path in paths[:MAX_LISTED_PATHS]]
+    if len(paths) > MAX_LISTED_PATHS:
+        lines.append(f"- and {len(paths) - MAX_LISTED_PATHS} more")
+    return "\n".join(lines)
+
+
+def block_policy_first(repo, number, previous, head, base, conflict):
+    behaviour, configuration = conflict
+    body = "\n\n".join([
+        f"{MARKER}\n### OpenTofu preview blocked: land the policy change first",
+        f"Current head `{head}` · Base `{base}`",
+        "Previews and plans run the workflows, platform tag and client configuration from `main`, so this PR "
+        "would be judged by the policy it replaces. Merge the behaviour change in its own PR, then update this PR "
+        "with only the stack configuration.",
+        "Behaviour inputs (workflows, client configuration, credential profiles):\n" + listed(behaviour),
+        "Stack configuration:\n" + listed(configuration),
+    ])
+    if not previous or previous["body"] != body:
+        save_comment(repo, number, previous, body)
+    raise PreviewError(
+        "This PR changes behaviour inputs and stack configuration together: land the policy change first. "
+        f"Behaviour inputs: {', '.join(behaviour)}. Stack configuration: {', '.join(configuration)}."
+    )
+
+
 def evidence_retained(repo, number, evidence, stacks):
     if evidence["stacks"].keys() != stacks.keys() or any(
         result["status"] not in {"changes", "no-changes"} or result["state_identity"] != stacks[name]["state_identity"]
@@ -287,6 +340,9 @@ def select():
             )
         return
     stacks, rejected = preview_stacks(proposed_registry(repo, merge))
+    conflict = policy_first_conflict(changed_paths(repo, number, pull), stacks)
+    if conflict:
+        block_policy_first(repo, number, previous, head, base, conflict)
     if not stacks and not rejected:
         # No stack is registered on main or added by this PR, so there is nothing to preview.
         return
