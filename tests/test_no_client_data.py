@@ -1,44 +1,29 @@
 """This repository is public: no file names a client.
 
-The forbidden values are stored as SHA-256 hashes of their normalized form, so the gate doesn't publish what it
-guards. Normalizing lowercases a value and keeps only its letter and digit runs, joined by single spaces, so
+The forbidden values are never stored in this repository, not even hashed: a hash of a short name or ID is recovered
+by brute force in seconds. They come from the CLIENT_DATA_DENYLIST environment variable, one value per line, which
+CI fills from the repository secret of the same name. In CI a missing list fails the gate; locally it is skipped.
+
+Normalizing lowercases a value and keeps only its letter and digit runs, joined by single spaces, so
 `Example-Org`, `example.org` and `Example Org` are all `example org`. The gate hashes every run of up to
 MAX_TOKENS consecutive tokens in each tracked file and in the commit messages, and fails on any match.
 
-To forbid another value, add the output of `python3 tests/test_no_client_data.py --hash 'value'` to FORBIDDEN.
+To forbid another value, add it to the CLIENT_DATA_DENYLIST repository secret.
 """
 
 import hashlib
+import os
 from pathlib import Path
 import re
 import subprocess
-import sys
 import unittest
+import unittest.mock
 
 
 ROOT = Path(__file__).resolve().parents[1]
 
-# The source consumer's names, domain and hosts, Cloudflare account and zone, GitHub App and installation IDs,
-# organization ID, 1Password vault, state bucket, R2 endpoint, and the platform owner's GitLab namespace.
-FORBIDDEN = {
-    "daf70f972daac15141f1a82541018fee9c3cdf82865764b92f7bc37f6a87ac82": "consumer domain",
-    "b2b2fe510f078222ff83f634288f92887367af6382bb6834699b5f75d63b909a": "consumer www host",
-    "9b20609028160ce93e009c4764624252a099f3815064b7fed524675daf974fb6": "consumer domain label",
-    "e5e263dac63c0eedd503a4f7be723b9498b23c05e92cfe9118554f955cbc1eaa": "consumer business name and organization",
-    "2a0b6287a0e65cff2844cf0887b1c19d960385071c4a0da3d90cfea2c3824e3f": "consumer short name",
-    "9484094022040293a3d78dcc41e5af054f1a488aa8f1c814938cbc3972965c0c": "consumer code",
-    "48ad85cba7312a7e3e731da80f203b3984a12b70efe96793552c9128a1781b29": "Cloudflare account ID",
-    "718472d3e936324ab1fe3d61386808803d4e2d4d27ed49725c9668094ae3fbdb": "Cloudflare zone ID",
-    "53d8aa958a5c6c1a491ee2dee3f3642071b7b44e09e580e3d1d0015c12c59e0e": "GitHub App ID (plan)",
-    "b2dbb7685bbfcd3c6c70090374d847be2247cb0b717d9b19b3540ba6b9cce3fd": "GitHub App ID (deploy)",
-    "1234eb971c6529631c178b6931b21fce213b7145e0ed5b9f427fc74e3b8607a3": "GitHub App installation ID (plan)",
-    "0f8cc3499b159b0f48ccc940481933e209a0f701d2aba083f815ea08982b9827": "GitHub App installation ID (deploy)",
-    "9dc5422be51a1ef96a9bea455a6e77e2eb842ea1868aa95a63c2ef4cace85fc4": "1Password vault ID",
-    "8d7884f23c97eaaed9910daf1d46df8ae6cc3e393321c4bc3108d3ae4b18fd03": "state bucket",
-    "f5296a15d15d33be4b70aa75c4950816f97fc2cd8efe0d429cdd0308b7928e45": "R2 endpoint host",
-    "4121250a72f04bb349d156b0eecd54caea3ffa56807d89cb4d2ae6872ef9a417": "GitHub organization ID",
-    "79a69f8da581e7dce52240dbd951311a57fbfd90792d1b0cfe3ce07ffef9eaf3": "GitLab namespace ID",
-}
+# The forbidden values, as digests. Never commit them, even hashed: CI reads them from a secret.
+FORBIDDEN_ENV = "CLIENT_DATA_DENYLIST"
 # The most tokens in a forbidden value.
 MAX_TOKENS = 6
 
@@ -53,6 +38,12 @@ def tokens(text):
 
 def digest(value):
     return hashlib.sha256(" ".join(tokens(value)).encode()).hexdigest()
+
+
+def forbidden_values():
+    """The listed values by digest, from CLIENT_DATA_DENYLIST, one per line."""
+    lines = os.environ.get(FORBIDDEN_ENV, "").splitlines()
+    return {digest(line): line for line in lines if tokens(line)}
 
 
 def forbidden_in(text, forbidden):
@@ -99,12 +90,24 @@ class NoClientDataTest(unittest.TestCase):
         self.assertEqual(emails_in(f"contact person@example.com or {address}."), [address])
 
     def test_no_tracked_file_or_commit_message_names_a_client(self):
+        forbidden = forbidden_values()
+        if not forbidden:
+            if os.environ.get("GITHUB_ACTIONS") == "true":
+                self.fail(f"The {FORBIDDEN_ENV} secret is missing, so the client-data gate can't run.")
+            self.skipTest(f"Set {FORBIDDEN_ENV} to run the client-data gate locally.")
         found = {}
         for name, text in tracked_texts():
-            hits = forbidden_in(text, FORBIDDEN)
+            hits = forbidden_in(text, forbidden)
             if hits:
-                found[name] = sorted(FORBIDDEN[hit] for hit in hits)
+                # Report where, never what: CI logs are public.
+                found[name] = len(hits)
         self.assertEqual(found, {})
+
+    def test_the_gate_fails_in_ci_without_its_list_and_reads_one_value_per_line(self):
+        with unittest.mock.patch.dict(os.environ, {FORBIDDEN_ENV: "Example Client\n\n  \nexample-org.example"}):
+            self.assertEqual(set(forbidden_values()), {digest("Example Client"), digest("example-org.example")})
+        with unittest.mock.patch.dict(os.environ, {FORBIDDEN_ENV: ""}):
+            self.assertEqual(forbidden_values(), {})
 
     def test_no_tracked_file_holds_a_real_email_address(self):
         found = {name: emails_in(text) for name, text in tracked_texts(messages=False)}
@@ -112,7 +115,4 @@ class NoClientDataTest(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    if sys.argv[1:2] == ["--hash"]:
-        print(f'"{digest(sys.argv[2])}": "<what it is>",')
-    else:
-        unittest.main()
+    unittest.main()
