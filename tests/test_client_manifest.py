@@ -137,6 +137,74 @@ class ResolveTest(unittest.TestCase):
             client_manifest.resolve(manifest)
 
 
+def with_items(**titles):
+    manifest = minimal()
+    manifest["onepassword"] = {"items": {key.replace("_", "-"): title for key, title in titles.items()}}
+    return client_manifest.resolve(manifest)
+
+
+class NamingCheckTest(unittest.TestCase):
+    def test_conventional_names_pass(self):
+        self.assertEqual(client_manifest.check_names(client_manifest.resolve(complete())), [])
+
+    def test_conventional_overrides_pass(self):
+        manifest = minimal()
+        manifest["github_apps"] = {"plan": "EX Infra Plan"}
+        manifest["onepassword"] = {"items": {"r2-state": "Cloudflare - EX - State Bucket"}}
+        self.assertEqual(client_manifest.check_names(client_manifest.resolve(manifest)), [])
+
+    def test_a_machine_credential_title_needs_hyphens(self):
+        for title in ("Cloudflare — EX — OpenTofu Plan", "Cloudflare – EX – OpenTofu Plan", "Cloudflare EX OpenTofu Plan",
+                      "Cloudflare - OTHER - OpenTofu Plan"):
+            with self.subTest(title):
+                self.assertEqual(client_manifest.check_names(with_items(cloudflare_read=title)), [
+                    f"onepassword.items.cloudflare-read: {title!r} is a machine credential: "
+                    "write it '<Service> - EX - <Purpose>' with hyphens",
+                ])
+
+    def test_an_environment_name_needs_hyphens(self):
+        manifest = minimal()
+        manifest["onepassword"] = {"environments": {"plan": "EX CI — Plan"}}
+        self.assertEqual(client_manifest.check_names(client_manifest.resolve(manifest)), [
+            "onepassword.environments.plan: 'EX CI — Plan' is a machine name: use hyphens, not en or em dashes",
+        ])
+
+    def test_the_passphrase_title_needs_em_dashes(self):
+        for title in ("OpenTofu - EX - State Encryption", "OpenTofu – EX – State Encryption"):
+            with self.subTest(title):
+                self.assertEqual(client_manifest.check_names(with_items(passphrase=title)), [
+                    f"onepassword.items.passphrase: {title!r} is a human, recovery or passphrase title: "
+                    "write it '<Subject> — EX — <Purpose>' with em dashes",
+                ])
+
+    def test_a_service_account_token_uses_1passwords_own_title(self):
+        for title in ("EX OpenTofu Plan Token", "Service Account Auth Token - EX OpenTofu Plan",
+                      "Service Account Auth Token: EX Plan"):
+            with self.subTest(title):
+                self.assertEqual(client_manifest.check_names(with_items(plan_service_account=title)), [
+                    f"onepassword.items.plan-service-account: {title!r} must be 1Password's own title, "
+                    "'Service Account Auth Token: EX OpenTofu Plan'",
+                ])
+
+    def test_a_github_app_item_uses_an_en_dash(self):
+        for title in ("GitHub App - EX OpenTofu Deploy", "GitHub App — EX OpenTofu Deploy", "EX OpenTofu Deploy"):
+            with self.subTest(title):
+                self.assertEqual(client_manifest.check_names(with_items(deploy_app=title)), [
+                    f"onepassword.items.deploy-app: {title!r} must be the SECURE_NOTE title "
+                    "'GitHub App – EX OpenTofu Deploy', with an en dash",
+                ])
+
+    def test_every_violation_is_reported(self):
+        violations = client_manifest.check_names(with_items(
+            r2_state="Cloudflare — EX — OpenTofu State",
+            passphrase="OpenTofu - EX - State Encryption",
+            plan_app="GitHub App - EX OpenTofu Plan",
+        ))
+        self.assertEqual([v.split(":")[0] for v in violations], [
+            "onepassword.items.r2-state", "onepassword.items.passphrase", "onepassword.items.plan-app",
+        ])
+
+
 def run_cli(*args):
     return subprocess.run([sys.executable, str(ROOT / "scripts/client_manifest.py"), *args],
                           capture_output=True, text=True, stdin=subprocess.DEVNULL)
@@ -165,6 +233,15 @@ class CommandLineTest(unittest.TestCase):
     def test_get_prints_one_resolved_name(self):
         result = run_cli("get", self.write(minimal()), "onepassword.items.passphrase")
         self.assertEqual(result.stdout, "OpenTofu — EX — State Encryption\n")
+
+    def test_check_names_prints_every_violation_and_fails(self):
+        manifest = minimal()
+        manifest["onepassword"] = {"items": {"passphrase": "OpenTofu - EX - State Encryption",
+                                             "cloudflare-read": "Cloudflare — EX — OpenTofu Plan"}}
+        result = run_cli("check-names", self.write(manifest))
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(len(result.stdout.splitlines()), 2, result.stdout)
+        self.assertEqual(run_cli("check-names", str(FIXTURE)).returncode, 0)
 
     def test_an_unreadable_manifest_fails_cleanly(self):
         result = run_cli("resolve", "/nonexistent/client.json")

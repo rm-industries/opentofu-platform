@@ -5,6 +5,7 @@ the naming defaults and the naming check, and it is the only place the defaults 
 bootstrap wizard, the onboarding skills) reads names through `resolve()`.
 
     python3 scripts/client_manifest.py validate PATH        schema errors, every one; exit 1 if any
+    python3 scripts/client_manifest.py check-names PATH     naming-convention violations, every one; exit 1 if any
     python3 scripts/client_manifest.py resolve PATH         the manifest with every default filled in, as JSON
     python3 scripts/client_manifest.py get PATH KEY         one resolved value, such as onepassword.vault
 """
@@ -218,6 +219,47 @@ def resolve(manifest):
     return _resolve(manifest)
 
 
+def check_names(resolved):
+    """Every naming-convention violation in a resolved manifest, as "field: problem" strings.
+
+    - Machine credentials are '<Service> - <CODE> - <Purpose>', with hyphens; Environments use hyphens too.
+    - Human, recovery and passphrase titles are '<Subject> — <CODE> — <Purpose>', with em dashes.
+    - Service-account tokens keep 1Password's own title, 'Service Account Auth Token: <service account>'.
+    - GitHub App credentials are SECURE_NOTE items titled 'GitHub App – <App name>', with an en dash.
+    """
+    code = resolved["code"]
+    onepassword = resolved["onepassword"]
+    items = onepassword["items"]
+    violations = []
+    for role in ROLES:
+        name = onepassword["environments"][role]
+        if EN_DASH in name or EM_DASH in name:
+            violations.append(f"onepassword.environments.{role}: {name!r} is a machine name: "
+                              "use hyphens, not en or em dashes")
+    for key in ITEM_KEYS:
+        title = items[key]
+        field = f"onepassword.items.{key}"
+        if key in MACHINE_ITEMS:
+            parts = title.split(" - ")
+            if len(parts) != 3 or parts[1] != code or any(not p or EN_DASH in p or EM_DASH in p for p in parts):
+                violations.append(f"{field}: {title!r} is a machine credential: "
+                                  f"write it '<Service> - {code} - <Purpose>' with hyphens")
+        elif key in PASSPHRASE_ITEMS:
+            parts = title.split(f" {EM_DASH} ")
+            if len(parts) != 3 or parts[1] != code or any(not p or EN_DASH in p or " - " in p for p in parts):
+                violations.append(f"{field}: {title!r} is a human, recovery or passphrase title: "
+                                  f"write it '<Subject> {EM_DASH} {code} {EM_DASH} <Purpose>' with em dashes")
+        elif key in SERVICE_ACCOUNT_ITEMS:
+            expected = f"Service Account Auth Token: {onepassword['service_accounts'][SERVICE_ACCOUNT_ITEMS[key]]}"
+            if title != expected:
+                violations.append(f"{field}: {title!r} must be 1Password's own title, {expected!r}")
+        else:
+            expected = f"GitHub App {EN_DASH} {resolved['github_apps'][APP_ITEMS[key]]}"
+            if title != expected:
+                violations.append(f"{field}: {title!r} must be the SECURE_NOTE title {expected!r}, with an en dash")
+    return violations
+
+
 def load(path):
     """Read, validate and resolve the manifest at path."""
     return resolve(_read(path))
@@ -245,7 +287,7 @@ def get(resolved, key):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ("validate", "resolve"):
+    for name in ("validate", "check-names", "resolve"):
         commands.add_parser(name).add_argument("path")
     command = commands.add_parser("get")
     command.add_argument("path")
@@ -260,6 +302,11 @@ def main(argv=None):
         resolved = load(args.path)
         if args.command == "resolve":
             print(json.dumps(resolved, indent=2, ensure_ascii=False))
+        elif args.command == "check-names":
+            violations = check_names(resolved)
+            for violation in violations:
+                print(violation)
+            return 1 if violations else 0
         elif args.command == "get":
             value = get(resolved, args.key)
             print(value if isinstance(value, str) else json.dumps(value, ensure_ascii=False))
