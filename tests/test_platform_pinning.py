@@ -110,6 +110,25 @@ class PlatformJobShapeTest(unittest.TestCase):
                     checked += 1
         self.assertGreaterEqual(checked, 11)
 
+    def test_nested_calls_resolve_to_the_platforms_own_reusable_workflows(self):
+        # In a called workflow, `./` names the platform at the called commit, so only local paths stay pinned.
+        called = set()
+        for name in REUSABLE:
+            for job_name, job in workflow(name)["jobs"].items():
+                if "uses" in job:
+                    with self.subTest(workflow=name, job=job_name):
+                        match = re.fullmatch(r"\./\.github/workflows/([a-z-]+\.yml)", job["uses"])
+                        self.assertIsNotNone(match, job["uses"])
+                        self.assertIn(match[1], REUSABLE)
+                        self.assertEqual(list(workflow(match[1])["on"]), ["workflow_call"])
+                        called.add((name, match[1]))
+        self.assertEqual(called, {
+            ("opentofu-apply.yml", "opentofu-apply-stack.yml"),
+            ("opentofu-plan.yml", "opentofu-plan-stack.yml"),
+            ("opentofu-plan-stack.yml", "opentofu-apply-stack.yml"),
+            ("opentofu-preview.yml", "opentofu-preview-pr.yml"),
+        })
+
     def test_nested_calls_grant_the_token_the_called_platform_job_needs(self):
         for name in REUSABLE:
             for job_name, job in workflow(name)["jobs"].items():
