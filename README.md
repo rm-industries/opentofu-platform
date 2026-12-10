@@ -207,27 +207,33 @@ A minimal manifest holds only the required fields. Every other name is derived f
 | `zone_id` | no | none until known | 32 hex characters. |
 | `email_on_domain` | yes | | `true` or `false`. |
 | `onepassword.vault` | no | the display name | |
-| `onepassword.environments.plan`, `.deploy` | no | `<CODE> CI - Plan`, `<CODE> CI - Deploy` | The two must differ. |
+| `onepassword.environments.plan`, `.deploy` | no | `<CODE> CI - Plan`, `<CODE> CI - Deploy` | `<CODE> CI - <Role>`. The two must differ. |
 | `onepassword.service_accounts.plan`, `.deploy` | no | `<CODE> OpenTofu Plan`, `<CODE> OpenTofu Deploy` | |
-| `onepassword.items.r2-state` | no | `Cloudflare - <CODE> - OpenTofu State` | Machine credential. |
-| `onepassword.items.cloudflare-read`, `cloudflare-write` | no | `Cloudflare - <CODE> - OpenTofu Plan`, `… Deploy` | Machine credentials. |
-| `onepassword.items.passphrase` | no | `OpenTofu — <CODE> — State Encryption` | Passphrase. |
-| `onepassword.items.plan-service-account`, `deploy-service-account` | no | `Service Account Auth Token: <service account>` | 1Password's own title. |
-| `onepassword.items.plan-app`, `deploy-app` | no | `GitHub App – <App name>` | GitHub App `SECURE_NOTE`. |
+| `onepassword.items.r2-state` | no | `Cloudflare - <CODE> - OpenTofu State` | Machine credential, `API_CREDENTIAL`. |
+| `onepassword.items.cloudflare-read`, `cloudflare-write` | no | `Cloudflare - <CODE> - OpenTofu Plan`, `… Deploy` | Machine credentials, `API_CREDENTIAL`. |
+| `onepassword.items.passphrase` | no | `OpenTofu — <CODE> — State Encryption` | Passphrase, `PASSWORD`. |
+| `onepassword.items.plan-service-account`, `deploy-service-account` | no | `Service Account Auth Token: <service account>` | 1Password's own title, `API_CREDENTIAL`. |
+| `onepassword.items.plan-app`, `deploy-app` | no | `GitHub App – <App name>` | GitHub App, `SECURE_NOTE`. |
+| `onepassword.item_categories.<item>` | no | the item's category above | A 1Password item category. The naming check accepts only the item's own category. |
 | `github_apps.plan`, `.deploy` | no | `<CODE> OpenTofu Plan`, `<CODE> OpenTofu Deploy` | At most 34 characters, GitHub's limit. |
 | `state_bucket` | no | `<organization>-opentofu-state` | An R2 bucket name. |
 | `pages_project` | no | `<organization>` | A Cloudflare Pages project name. |
+| `infrastructure_repository` | no | `infrastructure` | A GitHub repository name in the organization. |
+| `cloudflare_tokens.state`, `.read`, `.write` | no | `<CODE> OpenTofu state`, `<CODE> OpenTofu read`, `<CODE> OpenTofu write` | The Cloudflare API token names the wizard tells you to use. |
 | `authorization` | yes | | `"missing"`, or `{approver, date, scope, agreement_link}`: `date` is `YYYY-MM-DD` and `agreement_link` is an `https://` link. |
 | `quicken_customer` | no | none | Non-empty. |
 
-Any name can be overridden. Titles that embed another name follow its override: overriding `github_apps.plan` also changes the default `plan-app` item title. The validator reports every error at once, rejects unknown fields, and rejects two items with the same title.
+Any name can be overridden. Titles that embed another name follow its override: overriding `github_apps.plan` also changes the default `plan-app` item title. The validator reports every error at once, rejects unknown fields, rejects control characters (`\x00`–`\x1f`, `\x7f`) in every text field, and rejects two items with the same title.
 
 **The naming check** enforces the vault convention, and reports every violation:
 
-- Machine-credential titles use hyphens, as in `<Service> - <CODE> - <Purpose>`. Environment names use hyphens too.
-- Human, recovery and passphrase titles use em dashes, as in `<Subject> — <CODE> — <Purpose>`.
+- Environment names are `<CODE> CI - <Role>`, with an ASCII hyphen-minus.
+- Machine-credential titles are `<Service> - <CODE> - <Purpose>`, split on ASCII ` - ` only.
+- Human, recovery and passphrase titles are `<Subject> — <CODE> — <Purpose>`, split on ` — ` (em dash) only.
 - A service-account token keeps 1Password's own title, `Service Account Auth Token: <service account>`.
-- A GitHub App's credentials are a `SECURE_NOTE` titled `GitHub App – <App name>`, with an en dash.
+- A GitHub App's credentials are titled `GitHub App – <App name>`, with one en dash.
+- Each rule allows only its own dash. No part of a title may hold any other dash or look-alike: a hyphen, en or em dash, minus sign (U+2212), non-breaking hyphen, small or fullwidth hyphen-minus, or any other Unicode dash.
+- Each item has its category: Cloudflare credentials and service-account tokens are `API_CREDENTIAL`, the passphrase is `PASSWORD`, and GitHub App items are `SECURE_NOTE`. The wizard creates each item with the category the manifest resolves.
 
 **The authorization** may be `"missing"`, so technical work can start before the agreement is signed. `authorization` prints `recorded` or `missing`. A missing agreement is a warning by default. With `--require`, it is refused (exit 1). Onboarding phases warn, and handover requires it.
 
