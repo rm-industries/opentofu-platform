@@ -1,0 +1,73 @@
+"""Each wizard stage has a dry run: it prints the stage's steps with the manifest's names and runs nothing.
+
+The expected output is in tests/fixtures/bootstrap-dry-run/. After a deliberate change to the wizard's wording,
+regenerate it with BOOTSTRAP_UPDATE_GOLDEN=1 and review the diff before committing.
+"""
+
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+WIZARD = ROOT / "scripts/bootstrap/wizard.sh"
+MANIFEST = ROOT / "tests/fixtures/client-manifest.json"
+GOLDEN = ROOT / "tests/fixtures/bootstrap-dry-run"
+STAGES = range(1, 7)
+
+# Records any call to a tool that would change something.
+RECORDER = "#!/bin/sh\necho \"$(basename \"$0\") $*\" >> \"$DRY_RUN_CALLS\"\nexit 1\n"
+
+
+class DryRunTest(unittest.TestCase):
+    def dry_run(self, *args):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        calls = Path(directory.name, "calls")
+        for tool in ("op", "gh", "open", "xdg-open", "curl"):
+            path = Path(directory.name, tool)
+            path.write_text(RECORDER)
+            path.chmod(0o700)
+        state = Path(directory.name, "state")
+        env = {key: value for key, value in os.environ.items() if not key.startswith("BOOTSTRAP_")}
+        env.update(PATH=f"{directory.name}:{os.environ['PATH']}", DRY_RUN_CALLS=str(calls),
+                   WIZARD_STATE_FILE=str(state))
+        result = subprocess.run(["bash", str(WIZARD), "--manifest", str(MANIFEST), "--dry-run", *args],
+                                capture_output=True, text=True, stdin=subprocess.DEVNULL, env=env, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, "")
+        self.assertFalse(calls.exists(), calls.read_text() if calls.exists() else "")
+        self.assertFalse(state.exists(), "a dry run wrote the state file")
+        return result.stdout
+
+    def test_each_stage_prints_its_steps_with_the_manifests_names(self):
+        for stage in STAGES:
+            with self.subTest(stage=stage):
+                output = self.dry_run("--stage", str(stage))
+                golden = GOLDEN / f"stage-{stage}.txt"
+                if os.environ.get("BOOTSTRAP_UPDATE_GOLDEN"):
+                    golden.parent.mkdir(exist_ok=True)
+                    golden.write_text(output, encoding="utf-8")
+                self.assertEqual(output, golden.read_text(encoding="utf-8"))
+
+    def test_a_full_dry_run_prints_every_stage_in_order(self):
+        output = self.dry_run()
+        positions = [output.index(f"Stage {stage}/6") for stage in STAGES]
+        self.assertEqual(positions, sorted(positions))
+
+    def test_from_starts_the_dry_run_at_a_stage(self):
+        output = self.dry_run("--from", "5")
+        self.assertNotIn("Stage 4/6", output)
+        self.assertIn("Stage 5/6", output)
+        self.assertIn("Stage 6/6", output)
+
+    def test_a_live_run_cannot_pick_a_single_stage(self):
+        result = subprocess.run(["bash", str(WIZARD), "--manifest", str(MANIFEST), "--stage", "2"],
+                                capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=30)
+        self.assertEqual(result.returncode, 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,17 @@
+
+  example-org infrastructure bootstrap: dry run
+  Nothing is created, changed or stored. Values found while running show as <NAME>.
+
+▸ Stage 4/6 · 1Password vault
+  [dry run] use the 1Password vault 'Example Client' (its ID from BOOTSTRAP_VAULT_ID)
+  [dry run] generate the state passphrase inside 1Password as 'OpenTofu - EX - State Encryption', unless it exists
+  [dry run] check the vault holds 'Cloudflare - EX - OpenTofu State'
+  [dry run] check the vault holds 'Cloudflare - EX - OpenTofu Plan'
+  [dry run] check the vault holds 'Cloudflare - EX - OpenTofu Deploy'
+  [dry run] check the vault holds 'GitHub App - EX OpenTofu Plan'
+  [dry run] check the vault holds 'GitHub App - EX OpenTofu Deploy'
+  [dry run] check the vault holds 'OpenTofu - EX - State Encryption'
+  In 1Password, open the vault 'Example Client' sharing settings and leave access to infrastructure owners only.
+  When you rotate the passphrase later, rename the old item to 'OpenTofu - EX - State Encryption (retired …)'
+  and keep it for as long as any state encrypted with it exists.
+

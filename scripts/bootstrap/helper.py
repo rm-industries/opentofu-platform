@@ -1,5 +1,9 @@
 """Non-interactive helpers for scripts/bootstrap/wizard.sh.
 
+Every name (the organization, vault, Environments, items and Apps) comes from
+the client manifest, passed as --manifest PATH or BOOTSTRAP_MANIFEST and read
+through scripts/client_manifest.py, which holds the naming defaults.
+
 Every subcommand keeps secrets off argv, off stdout and off disk: secrets
 arrive on stdin and leave only through stdin pipes to `op`.
 """
@@ -19,33 +23,100 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-# The client this bootstrap is for: its GitHub organization and the short code in its App and vault item names.
-# wizard.sh passes them through; the defaults are neutral.
-ORGANIZATION = os.environ.get("BOOTSTRAP_ORGANIZATION") or "example-org"
-CODE = os.environ.get("BOOTSTRAP_CODE") or "EX"
-REPOSITORY_URL = f"https://github.com/{ORGANIZATION}/infrastructure"
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir))
+import client_manifest  # noqa: E402
+
+MANIFEST_ENV = "BOOTSTRAP_MANIFEST"
+
+
+class HelperError(Exception):
+    pass
+
+
+_client = None
+
+
+def client():
+    """The resolved client manifest, loaded once. It must pass the schema and the naming check."""
+    global _client
+    if _client is None:
+        path = os.environ.get(MANIFEST_ENV)
+        if not path:
+            raise HelperError(f"Pass --manifest PATH or set {MANIFEST_ENV} to the client manifest.")
+        try:
+            resolved = client_manifest.load(path)
+        except client_manifest.ManifestError as error:
+            raise HelperError(str(error))
+        violations = client_manifest.check_names(resolved)
+        if violations:
+            raise HelperError("The client manifest breaks the naming conventions:\n"
+                              + "\n".join(f"  - {violation}" for violation in violations))
+        _client = resolved
+    return _client
+
+
+def organization():
+    return client()["organization"]
+
+
+def repository_url():
+    return f"https://github.com/{client_manifest.repository(client())}"
+
+
+def manifest_value(key):
+    """A scalar from the resolved manifest; an unset optional value is empty."""
+    try:
+        value = client_manifest.get(client(), key)
+    except client_manifest.ManifestError as error:
+        raise HelperError(str(error))
+    if isinstance(value, (dict, list)):
+        raise HelperError(f"{key} is not a single value.")
+    if value is None:
+        return ""
+    return json.dumps(value) if isinstance(value, bool) else str(value)
+
+
+def item_title(key):
+    return client_manifest.item_title(client(), key)
+
+
+def item_category(key):
+    return client_manifest.item_category(client(), key)
 
 
 class Role:
-    """Everything derived from a CI role. The wizard reads these through `helper.py role`."""
+    """Everything derived from a CI role. The wizard reads these through `helper.py role`.
 
-    def __init__(self, name, title, level, cloudflare_item, other, github_environment):
+    The names come from the client manifest; the rest is fixed by the platform."""
+
+    def __init__(self, name, level, cloudflare_item, other, github_environment):
         self.name = name
-        self.title = title
+        self.title = client_manifest.ROLE_TITLES[name]
         self.upper = name.upper()
-        self.app_name = f"{CODE} OpenTofu {title}"
         self.permission_level = level
         self.cloudflare_item = cloudflare_item
         self.other = other
         self.github_environment = github_environment
-        self.op_environment_name = f"{CODE} CI - {title}"
+
+    @property
+    def app_name(self):
+        return client_manifest.app_name(client(), self.name)
+
+    @property
+    def op_environment_name(self):
+        return client_manifest.environment(client(), self.name)
+
+    @property
+    def service_account(self):
+        return client_manifest.service_account(client(), self.name)
 
 
 ROLES = {
-    "plan": Role("plan", "Plan", "read", "cloudflare-read", "deploy", "tofu-plan"),
-    "deploy": Role("deploy", "Deploy", "write", "cloudflare-write", "plan", "tofu-apply"),
+    "plan": Role("plan", "read", "cloudflare-read", "deploy", "tofu-plan"),
+    "deploy": Role("deploy", "write", "cloudflare-write", "plan", "tofu-apply"),
 }
-ROLE_FIELDS = ("title", "upper", "app_name", "other", "github_environment", "op_environment_name")
+assert tuple(ROLES) == client_manifest.ROLES
+ROLE_FIELDS = ("title", "upper", "app_name", "other", "github_environment", "op_environment_name", "service_account")
 
 # Repository and organization permissions both Apps hold: read for Plan,
 # write for Deploy.
@@ -68,10 +139,6 @@ SHARED_PERMISSIONS = (
 )
 
 
-class HelperError(Exception):
-    pass
-
-
 def app_permissions(role):
     level = ROLES[role].permission_level
     permissions = {key: level for key in SHARED_PERMISSIONS}
@@ -87,20 +154,21 @@ def app_permissions(role):
 def app_manifest(role):
     if role not in ROLES:
         raise HelperError(f"Unknown role: {role}")
+    url = repository_url()
     return {
         "name": ROLES[role].app_name,
-        "url": REPOSITORY_URL,
-        "description": f"OpenTofu {role} identity for {ORGANIZATION}.",
+        "url": url,
+        "description": f"OpenTofu {role} identity for {organization()}.",
         "public": False,
-        "hook_attributes": {"url": REPOSITORY_URL, "active": False},
-        "redirect_url": REPOSITORY_URL,
+        "hook_attributes": {"url": url, "active": False},
+        "redirect_url": url,
         "default_events": [],
         "default_permissions": app_permissions(role),
     }
 
 
 def creation_url(state):
-    return f"https://github.com/organizations/{ORGANIZATION}/settings/apps/new?state={state}"
+    return f"https://github.com/organizations/{organization()}/settings/apps/new?state={state}"
 
 
 def manifest_form(role, state):
@@ -113,7 +181,7 @@ def manifest_form(role, state):
 <body>
 <form id="manifest-form" action="{action}" method="post">
 <input type="hidden" name="manifest" value="{manifest}">
-<p>Creating the GitHub App <strong>{title}</strong> for {ORGANIZATION}.</p>
+<p>Creating the GitHub App <strong>{title}</strong> for {html.escape(organization())}.</p>
 <button type="submit">Continue to GitHub</button>
 </form>
 <script>document.getElementById("manifest-form").submit();</script>
@@ -122,15 +190,13 @@ def manifest_form(role, state):
 """
 
 
-def app_item_title(role):
-    return f"GitHub App – {ROLES[role].app_name}"
+def vault_item(key, fields):
+    """Build the 1Password item for a canonical key, with the manifest's title and category.
 
-
-def vault_item(title, fields):
-    """Build a 1Password item; fields are (label, value, concealed) tuples."""
+    Fields are (label, value, concealed) tuples."""
     return {
-        "title": title,
-        "category": "SECURE_NOTE",
+        "title": item_title(key),
+        "category": item_category(key),
         "fields": [
             {"id": label, "label": label, "type": "CONCEALED" if concealed else "STRING", "value": value}
             for label, value, concealed in fields
@@ -194,7 +260,7 @@ def convert_app(role, state, vault_id, redirect):
     app = exchange_manifest_code(code)
     secrets = [app.get("pem"), app.get("client_secret"), app.get("webhook_secret"), code]
     item = vault_item(
-        app_item_title(role),
+        f"{role}-app",
         [
             ("app_id", str(app["id"]), False),
             ("slug", app["slug"], False),
@@ -208,8 +274,8 @@ def convert_app(role, state, vault_id, redirect):
     op_create_item(vault_id, item, secrets)
     problems = []
     owner = app.get("owner") or {}
-    if owner.get("login") != ORGANIZATION or owner.get("type") != "Organization":
-        problems.append(f"The App is owned by {owner.get('login')!r}, not the {ORGANIZATION} organization.")
+    if owner.get("login") != organization() or owner.get("type") != "Organization":
+        problems.append(f"The App is owned by {owner.get('login')!r}, not the {organization()} organization.")
     if app.get("name") != ROLES[role].app_name:
         problems.append(f"The App is named {app.get('name')!r}, not {ROLES[role].app_name!r}.")
     expected = app_permissions(role)
@@ -323,22 +389,20 @@ def state_command(args):
             print(f"{number}. {status:<8} {name}")
 
 
-# Canonical items in the vault. Items with a field list are stored by
-# `store-item` from NUL-separated stdin; the App items come from
-# `convert-app` and the passphrase is generated by `op` itself.
-ITEMS = {
-    # Titles follow the vault's naming convention; the em dashes in the passphrase title are deliberate.
-    "r2-state": (f"Cloudflare - {CODE} - OpenTofu State", ("access key", "secret access key")),
-    "cloudflare-read": (f"Cloudflare - {CODE} - OpenTofu Plan", ("credential",)),
-    "cloudflare-write": (f"Cloudflare - {CODE} - OpenTofu Deploy", ("credential",)),
-    "plan-app": (app_item_title("plan"), None),
-    "deploy-app": (app_item_title("deploy"), None),
-    "passphrase": (f"OpenTofu — {CODE} — State Encryption", None),
+# Canonical items in the vault, by key, with the fields `store-item` files from
+# NUL-separated stdin. The App items come from `convert-app` and the passphrase
+# is generated by `op` itself. Their titles come from the client manifest.
+ITEM_FIELDS = {
+    "r2-state": ("access key", "secret access key"),
+    "cloudflare-read": ("credential",),
+    "cloudflare-write": ("credential",),
+    "plan-app": None,
+    "deploy-app": None,
+    "passphrase": None,
+    "plan-service-account": ("credential",),
+    "deploy-service-account": ("credential",),
 }
-ITEMS.update({
-    f"{role}-service-account": (f"Service Account Auth Token: {ROLES[role].app_name}", ("credential",))
-    for role in ROLES
-})
+assert set(ITEM_FIELDS) == set(client_manifest.ITEM_KEYS)
 
 
 def environment_mapping(role):
@@ -349,8 +413,8 @@ def environment_mapping(role):
         "GITHUB_APP_ID": (app, "app_id"),
         "GITHUB_APP_INSTALLATION_ID": (app, "installation_id"),
         "GITHUB_APP_PRIVATE_KEY_PEM": (app, "private_key"),
-        "R2_STATE_ACCESS_KEY_ID": ("r2-state", ITEMS["r2-state"][1][0]),
-        "R2_STATE_SECRET_ACCESS_KEY": ("r2-state", ITEMS["r2-state"][1][1]),
+        "R2_STATE_ACCESS_KEY_ID": ("r2-state", ITEM_FIELDS["r2-state"][0]),
+        "R2_STATE_SECRET_ACCESS_KEY": ("r2-state", ITEM_FIELDS["r2-state"][1]),
         "TOFU_STATE_PASSPHRASE": ("passphrase", "password"),
     }
 
@@ -384,7 +448,7 @@ def item_ids(vault_id):
 
 
 def find_item(vault_id, key, ids=None):
-    title = ITEMS[key][0]
+    title = item_title(key)
     matches = (ids if ids is not None else item_ids(vault_id)).get(title, [])
     if len(matches) != 1:
         problem = "is missing from" if not matches else "appears more than once in"
@@ -397,10 +461,10 @@ def op_read(vault_id, item_id, field):
 
 
 def store_item(key, vault_id, values):
-    title, fields = ITEMS[key]
+    title, fields = item_title(key), ITEM_FIELDS[key]
     if not fields or len(values) != len(fields) or not all(values):
         raise HelperError(f"Expected {len(fields or ())} non-empty value(s) for {title!r}.")
-    item = vault_item(title, [(field, value, True) for field, value in zip(fields, values)])
+    item = vault_item(key, [(field, value, True) for field, value in zip(fields, values)])
     op_create_item(vault_id, item, values)
 
 
@@ -595,6 +659,7 @@ def manifest_form_command(args):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--manifest", help=f"The client manifest; defaults to ${MANIFEST_ENV}.")
     commands = parser.add_subparsers(dest="command", required=True)
 
     def add(name, func, help=None):
@@ -642,16 +707,24 @@ def main(argv=None):
                   "Print the ID of the one entry named --name in a JSON listing on stdin.")
     command.add_argument("--name", required=True)
 
-    command = add("item-title", lambda a: print(ITEMS[a.key][0]), "Print a canonical vault item's title.")
-    command.add_argument("key", choices=sorted(ITEMS))
+    command = add("name", lambda a: print(manifest_value(a.key)),
+                  "Print a value from the resolved client manifest, such as onepassword.vault.")
+    command.add_argument("key")
+
+    command = add("item-title", lambda a: print(item_title(a.key)), "Print a canonical vault item's title.")
+    command.add_argument("key", choices=sorted(ITEM_FIELDS))
+
+    command = add("item-category", lambda a: print(item_category(a.key)),
+                  "Print a canonical vault item's 1Password category, such as API_CREDENTIAL.")
+    command.add_argument("key", choices=sorted(ITEM_FIELDS))
 
     command = add("find-item", lambda a: print(find_item(a.vault_id, a.key)), "Print a canonical vault item's ID.")
-    command.add_argument("key", choices=sorted(ITEMS))
+    command.add_argument("key", choices=sorted(ITEM_FIELDS))
     command.add_argument("--vault-id", required=True)
 
     command = add("store-item", lambda a: store_item(a.key, a.vault_id, stdin_values()),
                   "Store NUL-separated stdin values as a vault item.")
-    command.add_argument("key", choices=sorted(key for key, (_, fields) in ITEMS.items() if fields))
+    command.add_argument("key", choices=sorted(key for key, fields in ITEM_FIELDS.items() if fields))
     command.add_argument("--vault-id", required=True)
 
     command = add("env-sync", lambda a: env_sync(a.role, a.vault_id, a.environment_id),
@@ -693,6 +766,9 @@ def main(argv=None):
     command.add_argument("--bucket", required=True)
 
     args = parser.parse_args(argv)
+    if args.manifest:
+        # Through the environment, so the `check-env` this helper runs under `op run` reads the same manifest.
+        os.environ[MANIFEST_ENV] = os.path.abspath(args.manifest)
     try:
         args.func(args)
     except HelperError as error:

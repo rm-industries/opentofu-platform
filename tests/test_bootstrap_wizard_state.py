@@ -8,6 +8,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 HELPER = ROOT / "scripts/bootstrap/helper.py"
+MANIFEST = str(ROOT / "tests/fixtures/client-manifest.json")
 WIZARD = ROOT / "scripts/bootstrap/wizard.sh"
 ACCOUNT_ID = "0123456789abcdef0123456789abcdef"
 VAULT_ID = "abcdefghijklmnopqrstuvwxyz"
@@ -107,6 +108,7 @@ class WizardStateTest(unittest.TestCase):
 def run_helper(*args, stdin=None):
     return subprocess.run(
         [sys.executable, str(HELPER), *args], capture_output=True, text=True, input=stdin,
+        env={**os.environ, "BOOTSTRAP_MANIFEST": MANIFEST},
     )
 
 
@@ -134,7 +136,7 @@ class RoleNamesTest(unittest.TestCase):
 class VaultItemTitleTest(unittest.TestCase):
     def test_titles_follow_the_vault_naming_convention(self):
         expected = {
-            "passphrase": "OpenTofu \u2014 EX \u2014 State Encryption",
+            "passphrase": "OpenTofu - EX - State Encryption",
             "cloudflare-read": "Cloudflare - EX - OpenTofu Plan",
             "cloudflare-write": "Cloudflare - EX - OpenTofu Deploy",
             "r2-state": "Cloudflare - EX - OpenTofu State",

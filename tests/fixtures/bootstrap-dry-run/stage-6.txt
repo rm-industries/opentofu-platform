@@ -1,0 +1,18 @@
+
+  example-org infrastructure bootstrap: dry run
+  Nothing is created, changed or stored. Values found while running show as <NAME>.
+
+▸ Stage 6/6 · GitHub environments
+  This creates or updates the tofu-plan and tofu-apply environments on example-org/infrastructure.
+  [dry run] confirm: Continue?
+
+  tofu-plan
+  [dry run] create or update the tofu-plan environment on example-org/infrastructure, deploying from main only
+  [dry run] set its variables: OPENTOFU_CREDENTIAL_SOURCE OP_ENVIRONMENT_ID R2_STATE_ENDPOINT R2_STATE_REGION CLOUDFLARE_ACCOUNT_ID CLOUDFLARE_ZONE_ID
+  [dry run] set its secret OP_SERVICE_ACCOUNT_TOKEN from the vault item 'Service Account Auth Token: EX OpenTofu Plan'
+
+  tofu-apply
+  [dry run] create or update the tofu-apply environment on example-org/infrastructure, deploying from main only
+  [dry run] set its variables: OPENTOFU_CREDENTIAL_SOURCE OP_ENVIRONMENT_ID R2_STATE_ENDPOINT R2_STATE_REGION CLOUDFLARE_ACCOUNT_ID CLOUDFLARE_ZONE_ID
+  [dry run] set its secret OP_SERVICE_ACCOUNT_TOKEN from the vault item 'Service Account Auth Token: EX OpenTofu Deploy'
+

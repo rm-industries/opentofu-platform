@@ -1,0 +1,26 @@
+
+  example-org infrastructure bootstrap: dry run
+  Nothing is created, changed or stored. Values found while running show as <NAME>.
+
+▸ Stage 2/6 · Cloudflare read and write tokens
+  [dry run] use the 1Password vault 'Example Client' (its ID from BOOTSTRAP_VAULT_ID)
+  Create the read token (planning only):
+  ↗ open https://dash.cloudflare.com/<CLOUDFLARE_ACCOUNT_ID>/api-tokens
+  • Manage Account → Account API Tokens → Create Token.
+  • Use the 'Read all resources' template. Name it EX OpenTofu read.
+  • Account resources: Include → the example-org account. Zone resources: Include → All zones from that account.
+  • Continue to summary → Create Token, then copy it.
+  [dry run] ask: Paste the read token (hidden):
+  [dry run] store it in the vault item 'Cloudflare - EX - OpenTofu Plan'
+  [dry run] check the read token is active, save the example.com zone ID and check example-org-opentofu-state has no object-deleting lifecycle rules
+
+  Create the write token (applies only):
+  • Create Token → Create Custom Token. Name it EX OpenTofu write.
+  • Add one permission row for every row in the read token, choosing Edit instead of Read
+  • wherever Cloudflare offers Edit (keep Read where it doesn't), for both Account and Zone.
+  • Same resources as the read token: the example-org account and all its zones.
+  • Continue to summary → Create Token, then copy it.
+  [dry run] ask: Paste the write token (hidden):
+  [dry run] store it in the vault item 'Cloudflare - EX - OpenTofu Deploy'
+  [dry run] check the write token is active
+

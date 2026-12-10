@@ -10,6 +10,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 HELPER = ROOT / "scripts/bootstrap/helper.py"
+MANIFEST = str(ROOT / "tests/fixtures/client-manifest.json")
 VARIABLES = {
     "CLOUDFLARE_API_TOKEN",
     "GITHUB_APP_ID",
@@ -23,9 +24,9 @@ ITEMS = [
     {"id": "itemr2", "title": "Cloudflare - EX - OpenTofu State"},
     {"id": "itemcfread", "title": "Cloudflare - EX - OpenTofu Plan"},
     {"id": "itemcfwrite", "title": "Cloudflare - EX - OpenTofu Deploy"},
-    {"id": "itemplan", "title": "GitHub App – EX OpenTofu Plan"},
-    {"id": "itemdeploy", "title": "GitHub App – EX OpenTofu Deploy"},
-    {"id": "itempass", "title": "OpenTofu — EX — State Encryption"},
+    {"id": "itemplan", "title": "GitHub App - EX OpenTofu Plan"},
+    {"id": "itemdeploy", "title": "GitHub App - EX OpenTofu Deploy"},
+    {"id": "itempass", "title": "OpenTofu - EX - State Encryption"},
 ]
 
 # Answers `item list`, `read`, `environment secret list/create/edit`; logs every call.
@@ -50,7 +51,7 @@ else:
 def run_helper(*args, env=None):
     return subprocess.run(
         [sys.executable, str(HELPER), *args],
-        capture_output=True, text=True, stdin=subprocess.DEVNULL, env={**os.environ, **(env or {})},
+        capture_output=True, text=True, stdin=subprocess.DEVNULL, env={**os.environ, "BOOTSTRAP_MANIFEST": MANIFEST, **(env or {})},
     )
 
 
@@ -126,7 +127,7 @@ class EnvironmentSyncTest(unittest.TestCase):
             },
         )
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("GitHub App – EX OpenTofu Plan", result.stderr)
+        self.assertIn("GitHub App - EX OpenTofu Plan", result.stderr)
         self.assertNotIn('"environment", "secret", "create"', log.read_text())
 
 
@@ -151,6 +152,7 @@ def loaded_environment(**overrides):
 class LoadedEnvironmentCheckTest(unittest.TestCase):
     def check(self, environment, *forbidden):
         base = {key: value for key, value in os.environ.items() if key not in VARIABLES}
+        base["BOOTSTRAP_MANIFEST"] = MANIFEST
         args = ["check-env", "plan", "--app-id", "111"]
         for value in forbidden:
             args += ["--forbid-sha256", hashlib.sha256(value.encode()).hexdigest()]
@@ -235,6 +237,7 @@ class VerifyEnvironmentTest(unittest.TestCase):
         Path(directory, "op").chmod(0o755)
         environment = loaded_environment(GITHUB_APP_ID="111", **injected)
         base = {key: value for key, value in os.environ.items() if key not in VARIABLES}
+        base["BOOTSTRAP_MANIFEST"] = MANIFEST
         return subprocess.run(
             [sys.executable, str(HELPER), "verify-environment", "plan", "--vault-id", "vaultid",
              "--environment-id", "planenv", "--other-environment-id", "deployenv", "--app-id", "111"],
