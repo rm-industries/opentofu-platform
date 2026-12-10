@@ -8,7 +8,8 @@ The platform holds the shared CI code that turns a client's OpenTofu plans into 
 - PR previews, merge approval and the post-merge plan (`preview.py`, `merge_approval.py`, `post_merge_plan.py`)
 - plan rendering, fingerprinting and the reviewed-plan policy (`scripts/plan_rendering.py`, `plan_fingerprint.py`, `reviewed_plan.py`)
 - the stack-profile ownership table (`scripts/stack_profiles.py`)
-- adoption imports (`scripts/import-reviewed-resources.sh`) and the bootstrap helper (`scripts/bootstrap/`)
+- adoption imports (`scripts/import-reviewed-resources.sh`)
+- the client manifest's schema, defaults and naming check (`scripts/client_manifest.py`) and the bootstrap wizard (`scripts/bootstrap/`)
 - the `github-repository` module
 
 Client repositories run this code through the platform's reusable workflows, pinned to a release tag.
@@ -170,21 +171,88 @@ A client repository describes itself in `opentofu-client.json`, beside its stack
 | `website.repository` | `website-hosting` | The GitHub repository whose `production` environment receives the Pages deploy token. |
 | `website.pages_project` | `website-hosting` | The Cloudflare Pages project and its custom domains. |
 
-Every field is optional. When a field is missing, or the file is, no profile owns the resources that field names, so their plans are blocked. A field of the wrong type is an error. The `github-repositories` profile doesn't read the file. platform#4 replaces this file with the full client manifest.
+Every field is optional. When a field is missing, or the file is, no profile owns the resources that field names, so their plans are blocked. A field of the wrong type is an error. The `github-repositories` profile doesn't read the file. Its values come from the [client manifest](#client-manifest), which stays in the operator's private repository.
+
+## Client manifest
+
+One JSON manifest per client decides every name that client uses. It lives in the operator's private infrastructure repository, not here. The platform ships its schema, validator, defaults and naming check in `scripts/client_manifest.py`, the only place the defaults are defined. The bootstrap wizard and the onboarding skills read names through it. The fixture is [`tests/fixtures/client-manifest.json`](tests/fixtures/client-manifest.json).
+
+```sh
+python3 scripts/client_manifest.py validate client.json        # every schema error; exit 1 if any
+python3 scripts/client_manifest.py check-names client.json     # every naming-convention violation; exit 1 if any
+python3 scripts/client_manifest.py resolve client.json         # the manifest with every default filled in
+python3 scripts/client_manifest.py get client.json onepassword.vault
+python3 scripts/client_manifest.py authorization client.json [--require]
+```
+
+A minimal manifest holds only the required fields. Every other name is derived from them:
+
+```json
+{
+  "code": "EX",
+  "display_name": "Example Client",
+  "organization": "example-org",
+  "domain": "example.com",
+  "email_on_domain": false,
+  "authorization": "missing"
+}
+```
+
+| Field | Required | Default | Rule |
+| --- | --- | --- | --- |
+| `code` | yes | | 2 to 8 upper-case letters and digits, starting with a letter. Used in machine-facing names. |
+| `display_name` | yes | | Non-empty. Used in human-facing names. |
+| `organization` | yes | | The GitHub organization. |
+| `domain` | yes | | Lower case, such as `example.com`. |
+| `zone_id` | no | none until known | 32 hex characters. |
+| `email_on_domain` | yes | | `true` or `false`. |
+| `onepassword.vault` | no | the display name | |
+| `onepassword.environments.plan`, `.deploy` | no | `<CODE> CI - Plan`, `<CODE> CI - Deploy` | The two must differ. |
+| `onepassword.service_accounts.plan`, `.deploy` | no | `<CODE> OpenTofu Plan`, `<CODE> OpenTofu Deploy` | |
+| `onepassword.items.r2-state` | no | `Cloudflare - <CODE> - OpenTofu State` | Machine credential. |
+| `onepassword.items.cloudflare-read`, `cloudflare-write` | no | `Cloudflare - <CODE> - OpenTofu Plan`, `… Deploy` | Machine credentials. |
+| `onepassword.items.passphrase` | no | `OpenTofu — <CODE> — State Encryption` | Passphrase. |
+| `onepassword.items.plan-service-account`, `deploy-service-account` | no | `Service Account Auth Token: <service account>` | 1Password's own title. |
+| `onepassword.items.plan-app`, `deploy-app` | no | `GitHub App – <App name>` | GitHub App `SECURE_NOTE`. |
+| `github_apps.plan`, `.deploy` | no | `<CODE> OpenTofu Plan`, `<CODE> OpenTofu Deploy` | At most 34 characters, GitHub's limit. |
+| `state_bucket` | no | `<organization>-opentofu-state` | An R2 bucket name. |
+| `pages_project` | no | `<organization>` | A Cloudflare Pages project name. |
+| `authorization` | yes | | `"missing"`, or `{approver, date, scope, agreement_link}`: `date` is `YYYY-MM-DD` and `agreement_link` is an `https://` link. |
+| `quicken_customer` | no | none | Non-empty. |
+
+Any name can be overridden. Titles that embed another name follow its override: overriding `github_apps.plan` also changes the default `plan-app` item title. The validator reports every error at once, rejects unknown fields, and rejects two items with the same title.
+
+**The naming check** enforces the vault convention, and reports every violation:
+
+- Machine-credential titles use hyphens, as in `<Service> - <CODE> - <Purpose>`. Environment names use hyphens too.
+- Human, recovery and passphrase titles use em dashes, as in `<Subject> — <CODE> — <Purpose>`.
+- A service-account token keeps 1Password's own title, `Service Account Auth Token: <service account>`.
+- A GitHub App's credentials are a `SECURE_NOTE` titled `GitHub App – <App name>`, with an en dash.
+
+**The authorization** may be `"missing"`, so technical work can start before the agreement is signed. `authorization` prints `recorded` or `missing`. A missing agreement is a warning by default. With `--require`, it is refused (exit 1). Onboarding phases warn, and handover requires it.
 
 ## Bootstrap
 
-`scripts/bootstrap/wizard.sh` walks an operator through creating a client's state bucket, Cloudflare tokens, GitHub Apps, 1Password items and GitHub environments. It reads the client from environment variables. Each has a neutral default:
+`scripts/bootstrap/wizard.sh` walks an operator through creating a client's state bucket, Cloudflare tokens, GitHub Apps, 1Password items, Environments and service accounts, and GitHub environments. It reads every name from the client manifest and refuses a manifest that fails the schema or the naming check:
+
+```sh
+scripts/bootstrap/wizard.sh --manifest client.json                      # run every stage not yet done
+scripts/bootstrap/wizard.sh --manifest client.json --from 3             # rerun stage 3 and every stage after it
+scripts/bootstrap/wizard.sh --manifest client.json --dry-run            # print every stage's steps; run nothing
+scripts/bootstrap/wizard.sh --manifest client.json --dry-run --stage 5  # print one stage's steps
+scripts/bootstrap/wizard.sh --status                                    # show which stages are done
+```
+
+`BOOTSTRAP_MANIFEST` can stand in for `--manifest`. A dry run prints each step with the manifest's names, shows values the wizard finds while running as `<NAME>`, and calls neither `op` nor `gh`. The expected dry-run output for the fixture manifest is in `tests/fixtures/bootstrap-dry-run/`.
+
+The wizard also reads two identifiers that aren't names:
 
 | Variable | Default |
 | --- | --- |
-| `BOOTSTRAP_ORGANIZATION` | `example-org` |
-| `BOOTSTRAP_CODE`, the short code in App and vault item names | `EX` |
-| `BOOTSTRAP_VAULT_NAME` | the organization |
-| `BOOTSTRAP_VAULT_ID` | none: required |
-| `BOOTSTRAP_STATE_BUCKET` | `<organization>-opentofu-state` |
-| `BOOTSTRAP_CLOUDFLARE_ACCOUNT_ID`, `BOOTSTRAP_CLOUDFLARE_ZONE_ID` | none: asked for, or saved by earlier stages |
-| `BOOTSTRAP_ZONE` | `example.com` |
+| `BOOTSTRAP_VAULT_ID`, the ID of the manifest's vault | none: required |
+| `BOOTSTRAP_CLOUDFLARE_ACCOUNT_ID` | none: asked for, or saved by stage 1 |
+
+The App manifests it posts to GitHub grant Issues: read to the Plan App and write to the Deploy App.
 
 ## Development
 
