@@ -65,7 +65,15 @@ elif endpoint.endswith('/artifacts?per_page=100'):
 elif '/actions/runs/' in endpoint:
     print('{"run_attempt":1,"conclusion":"success"}')
 elif '/git/commits/' in endpoint:
-    print(os.environ['TEST_MERGE'])
+    merges = json.loads(os.environ.get('TEST_MERGES', '{}'))
+    print(json.dumps(merges[endpoint.rsplit('/', 1)[1]]) if merges else os.environ['TEST_MERGE'])
+elif 'TEST_PULLS' in os.environ:
+    # A sequence of PR reads, as GitHub rebuilds the test merge. The last one repeats.
+    reads = Path('pull-reads')
+    count = int(reads.read_text()) if reads.exists() else 0
+    reads.write_text(str(count + 1))
+    pulls = json.loads(os.environ['TEST_PULLS'])
+    print(json.dumps(pulls[min(count, len(pulls) - 1)]))
 else:
     print(os.environ['TEST_PULL'])
 """)
@@ -255,16 +263,52 @@ class StackPreviewTests(PreviewHarness):
         self.assertIn("OpenTofu previews require a PR targeting main.", (self.folder / "request").read_text())
         self.assertFalse((self.folder / "output").exists())
 
+    def stale_test_merge(self):
+        # Right after a merge to main, GitHub can still report a test merge built on the previous main tip.
+        old = "e" * 40
+        return old, {
+            old: {"parents": [{"sha": "9" * 40}, {"sha": HEAD}], "tree": {"sha": TREE}},
+            MERGE: {"parents": [{"sha": BASE}, {"sha": HEAD}], "tree": {"sha": TREE}},
+        }
+
+    def test_refresh_waits_for_github_to_rebuild_the_test_merge(self):
+        old, merges = self.stale_test_merge()
+        checked = self.run_script(
+            "select", GITHUB_EVENT_NAME="push", PREVIEW_POLL_SECONDS="0", TEST_MERGES=json.dumps(merges),
+            TEST_PULLS=json.dumps([{**PULL, "merge_commit_sha": old}] * 2 + [PULL]),
+        )
+        self.assertEqual(checked.returncode, 0, checked.stderr)
+        self.assertEqual(self.outputs()["merge"], MERGE)
+        self.assertEqual(set(self.matrix()), set(REGISTRY))
+
     def test_test_merge_with_other_parents_marks_the_preview_stale_without_planning(self):
         (self.folder / "comments").write_text(json.dumps([[{
             "body": "<!-- opentofu-preview -->\nPublished preview", "id": 8, "user": BOT,
         }]]))
+        old, merges = self.stale_test_merge()
         checked = self.run_script(
-            "select", TEST_MERGE=json.dumps({"parents": [{"sha": "e" * 40}, {"sha": HEAD}], "tree": {"sha": TREE}}),
+            "select", GITHUB_EVENT_NAME="push", PREVIEW_POLL_SECONDS="0", TEST_MERGES=json.dumps(merges),
+            TEST_PULLS=json.dumps([{**PULL, "merge_commit_sha": old}]),
         )
         self.assertEqual(checked.returncode, 0, checked.stderr)
-        self.assertIn("could not provide a current test merge", (self.folder / "request").read_text())
         self.assertFalse((self.folder / "output").exists())
+        self.assertGreater(int((self.folder / "pull-reads").read_text()), 2)
+        stale = self.published_body()
+        self.assertIn("OpenTofu preview is stale", stale)
+        self.assertIn("Update the PR branch", stale)
+
+    def test_merge_conflict_marks_the_preview_stale_without_waiting(self):
+        (self.folder / "comments").write_text(json.dumps([[{
+            "body": "<!-- opentofu-preview -->\nPublished preview", "id": 8, "user": BOT,
+        }]]))
+        checked = self.run_script(
+            "select", PREVIEW_POLL_SECONDS="0",
+            TEST_PULLS=json.dumps([{**PULL, "mergeable": False, "merge_commit_sha": None}]),
+        )
+        self.assertEqual(checked.returncode, 0, checked.stderr)
+        self.assertFalse((self.folder / "output").exists())
+        self.assertEqual((self.folder / "pull-reads").read_text(), "1")
+        self.assertIn("Resolve the merge conflicts", self.published_body())
 
     def edited_event(self, changes):
         (self.folder / "event").write_text(json.dumps({
