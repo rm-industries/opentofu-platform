@@ -22,7 +22,7 @@ jobs:
     permissions:
       contents: read
       id-token: write
-    uses: rm-industries/opentofu-platform/.github/workflows/opentofu-adoption.yml@v0.1.0
+    uses: rm-industries/opentofu-platform/.github/workflows/opentofu-adoption.yml@v0.5.0
     secrets:
       OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
     with:

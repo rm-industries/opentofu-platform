@@ -19,7 +19,7 @@ jobs:
       contents: read
       id-token: write
       pull-requests: read
-    uses: rm-industries/opentofu-platform/.github/workflows/opentofu-plan.yml@v0.1.0
+    uses: rm-industries/opentofu-platform/.github/workflows/opentofu-plan.yml@v0.5.0
     secrets:
       OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
     with:
