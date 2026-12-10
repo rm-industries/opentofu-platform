@@ -4,4 +4,4 @@ set -euo pipefail
 private_dir=$(mktemp -d)
 trap 'rm -rf "$private_dir"' EXIT
 scripts/run-private-tofu-plan.sh "$STACK_ROOT" "$private_dir"
-python3 .github/ci/post_merge_plan.py "$private_dir" "$private_dir" verify >> "$GITHUB_STEP_SUMMARY"
+python3 .github/ci/post_merge_plan.py "$private_dir" "$private_dir" verify | tee -a "$GITHUB_STEP_SUMMARY"
