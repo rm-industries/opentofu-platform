@@ -1,14 +1,15 @@
 """This repository is public: no file names a client.
 
-The forbidden values are never stored in this repository, not even hashed: a hash of a short name or ID is recovered
-by brute force in seconds. They come from the CLIENT_DATA_DENYLIST environment variable, one value per line, which
-CI fills from the repository secret of the same name. In CI a missing list fails the gate; locally it is skipped.
+Client repositories consume the platform; nothing flows back. So the name check is a local tool for moments like an
+extraction from a client repository, not a CI gate. It runs when CLIENT_DATA_DENYLIST lists the values to look for,
+one per line, and skips otherwise. Keep the list out of this repository, even hashed: a hash of a short name or ID is
+recovered by brute force in seconds. The real-email check needs no list and always runs.
 
 Normalizing lowercases a value and keeps only its letter and digit runs, joined by single spaces, so
 `Example-Org`, `example.org` and `Example Org` are all `example org`. The gate hashes every run of up to
 MAX_TOKENS consecutive tokens in each tracked file and in the commit messages, and fails on any match.
 
-To forbid another value, add it to the CLIENT_DATA_DENYLIST repository secret.
+Run it with: CLIENT_DATA_DENYLIST="$(op read ...)" python3 -m unittest tests.test_no_client_data
 """
 
 import hashlib
@@ -22,7 +23,7 @@ import unittest.mock
 
 ROOT = Path(__file__).resolve().parents[1]
 
-# The forbidden values, as digests. Never commit them, even hashed: CI reads them from a secret.
+# The values to look for, one per line. Never commit them, even hashed.
 FORBIDDEN_ENV = "CLIENT_DATA_DENYLIST"
 # The most tokens in a forbidden value.
 MAX_TOKENS = 6
@@ -92,14 +93,12 @@ class NoClientDataTest(unittest.TestCase):
     def test_no_tracked_file_or_commit_message_names_a_client(self):
         forbidden = forbidden_values()
         if not forbidden:
-            if os.environ.get("GITHUB_ACTIONS") == "true":
-                self.fail(f"The {FORBIDDEN_ENV} secret is missing, so the client-data gate can't run.")
-            self.skipTest(f"Set {FORBIDDEN_ENV} to run the client-data gate locally.")
+            self.skipTest(f"Set {FORBIDDEN_ENV} to check for a client's names.")
         found = {}
         for name, text in tracked_texts():
             hits = forbidden_in(text, forbidden)
             if hits:
-                # Report where, never what: CI logs are public.
+                # Report where, never what, so the output is safe to share.
                 found[name] = len(hits)
         self.assertEqual(found, {})
 

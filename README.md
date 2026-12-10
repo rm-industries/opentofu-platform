@@ -57,6 +57,6 @@ bash scripts/check-opentofu.sh          # tofu fmt, and validate and test each m
 bash tests/check-private-tofu-plan.sh   # OpenTofu from .opentofu-version, and jq
 ```
 
-This repository is public. `tests/test_no_client_data.py` fails when a tracked file or commit message names a known client or holds a real email address, and gitleaks scans every pull request.
+This repository is public. Client repositories consume it, and nothing flows back, so fixtures use only `example.com`, `example-org` and `example-site`. CI fails on a real email address, and gitleaks scans every pull request. When code comes over from a client repository, run `tests/test_no_client_data.py` locally with `CLIENT_DATA_DENYLIST` set to that client's names and IDs.
 
 Pull requests must pass the **Formatting and OpenTofu**, **Unit tests** and **Secret scanning** checks.

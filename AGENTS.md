@@ -1,6 +1,6 @@
 # Agent notes
 
-This repository is public. Never add a client's names, domains, account, zone, App or installation IDs, or real email addresses. Fixtures use `example.com`, `example-org` and `example-site`. `tests/test_no_client_data.py` enforces this.
+This repository is public. Never add a client's names, domains, account, zone, App or installation IDs, or real email addresses. Fixtures use `example.com`, `example-org` and `example-site`. When bringing code over from a client repository, run `tests/test_no_client_data.py` with `CLIENT_DATA_DENYLIST` set to that client's names and IDs.
 
 - Policy: `.github/ci/plan_policy.py` (rollout policy) and `scripts/reviewed_plan.py` (per-change classification and unknown values).
 - Profiles: `scripts/stack_profiles.py`, one `StackProfile` per credential profile. Credential environments are in `.github/ci/credential-profiles.json`.
