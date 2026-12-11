@@ -17,8 +17,8 @@ ORGANIZATION_PERMISSIONS = {"read", "write", "admin", "none"}
 
 # The security settings each resource type holds, and nothing else. A repository's dependency security settings
 # are one `enabled` field each, and deleting the resource turns the setting off. The organization settings hold
-# the security defaults for new repositories; the resource is a singleton, so creating it overwrites the live
-# defaults and deleting it resets them.
+# the security defaults for new repositories; the resource is a singleton, so creating it would overwrite every live
+# setting (classify_change blocks a create: the stack adopts them with imports.txt) and deleting it resets them.
 SECURITY_SETTINGS = {"github_repository_vulnerability_alerts", "github_repository_dependabot_security_updates"}
 ORGANIZATION_SETTINGS = "github_organization_settings"
 
@@ -254,6 +254,8 @@ def classify_change(plan, resource, profile=None):
         return "blocked"
     before, after = before or {}, after or {}
     resource_type = resource.get("type")
+    if resource_type == ORGANIZATION_SETTINGS and actions == ("create",):
+        return "blocked"
     if resource_type == "github_repository":
         if "delete" in actions and before.get("archive_on_destroy"):
             return "blocked"

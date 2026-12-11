@@ -127,6 +127,11 @@ class CallersTest(unittest.TestCase):
             self.assertIn(step, text)
         self.assertIn("tofu_version_file: .opentofu-version", text)
 
+    def test_a_new_push_cancels_the_pull_requests_superseded_validation(self):
+        validate = load(generate()[".github/workflows/validate.yml"])
+        self.assertEqual(validate["concurrency"], {"group": "${{ github.workflow }}-${{ github.ref }}",
+                                                   "cancel-in-progress": True})
+
     def test_a_tag_must_be_a_release_tag_or_a_commit(self):
         for tag in ("main", "v1", "v1.2", "latest", "1.2.3", "v1.2.3\n"):
             with self.subTest(tag), self.assertRaisesRegex(client_repository.GeneratorError, "release tag"):
@@ -313,11 +318,13 @@ class ReadmeTest(unittest.TestCase):
                 "integrations/github",
                 "opentofu-stacks.json", "opentofu-client.json", ".github/workflows", "github/workflows"}
     SHARED = {"github-repositories", "github-organization", "cloudflare-zone", "website-hosting", "production",
-              "www", "-all", "p=reject", "stacks/github/repositories", "stacks/github/organization", "ignore_changes"}
+              "www", "-all", "p=reject", "stacks/github/repositories", "stacks/github/organization", "ignore_changes",
+              "github_organization_settings", "imports.txt", "stacks/github/organization/imports.txt",
+              "organization.tf", "opentofu-adoption.yml"}
     # Every capitalized word the README may use that isn't the client's: products, acronyms and headings.
     VOCABULARY = {
-        "App", "Cloudflare", "Credential", "DMARC", "DNSSEC", "Decisions", "Dependabot", "Email", "Everything",
-        "GitHub", "ID", "IDs", "MX", "Manages", "OpenTofu", "PR", "Pages", "Public", "Pull", "README", "Resource",
+        "App", "Before", "Cloudflare", "Credential", "DMARC", "DNSSEC", "Decisions", "Dependabot", "Email", "Everything",
+        "GitHub", "ID", "IDs", "MX", "Manages", "OpenTofu", "Organization", "PR", "Pages", "Public", "Pull", "README", "Resource",
         "RM", "Root", "Rotate", "SPF", "Secrets", "Stack", "Stacks", "TLS", "The", "This", "Upgrading", "Website",
         "Workflows", "Write",
     }
@@ -375,6 +382,12 @@ class ReadmeTest(unittest.TestCase):
         version = re.search(r'integrations/github" \{\n  version += "([^"]+)"',
                             generate()["stacks/github/organization/.terraform.lock.hcl"])[1]
         self.assertIn(f"pins ({version})", readme)
+
+    def test_the_readme_says_the_organization_settings_are_adopted_never_created(self):
+        readme = generate()["README.md"]
+        self.assertIn("**Organization settings are adopted, never created.**", readme)
+        self.assertIn("`stacks/github/organization/imports.txt`", readme)
+        self.assertIn("opentofu-adoption.yml", readme)
 
     def test_the_readme_lists_each_registered_stack(self):
         files = generate(website=True)
