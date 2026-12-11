@@ -185,11 +185,11 @@ OPENTOFU_CLIENT_ROOT=/path/to/client /path/to/opentofu-platform/scripts/local-pl
 python3 scripts/client_repository.py --manifest client.json --tag vX.Y.Z --output ../infrastructure [--website]
 ```
 
-It writes the stack registry, `opentofu-client.json`, `.opentofu-version`, a README with only that client's stacks and decisions, AGENTS.md, `.gitignore`, the Dependabot configuration, the four callers pinned at `--tag`, and these stacks, each with its lock file:
+It writes the stack registry, `opentofu-client.json`, `.opentofu-version`, a README with only that client's stacks and decisions, AGENTS.md, `.gitignore`, `.editorconfig`, the Dependabot configuration, the four callers pinned at `--tag`, a credential-free `validate.yml` (formatting, `tofu validate` against the lock files, and gitleaks on each PR), and these stacks, each with its lock file:
 
 - the zone: DNSSEC and TLS settings, plus null MX, SPF `-all` and DMARC `p=reject` when `email_on_domain` is `false`
 - the GitHub repositories stack, which adopts the infrastructure repository itself with `imports.txt`
-- the organization settings, with Dependabot and the dependency graph on for new repositories
+- the organization settings, with Dependabot and the dependency graph on for new repositories. The setting that makes outside contributors' workflows need approval isn't among them: the pinned GitHub provider can't manage it, so onboarding applies it, and the generated README says so.
 - with `--website`, the website hosting stack
 
 The output directory must not exist or be empty. The files come from the templates in `scripts/client_template/`. To change what every client gets, edit a template and regenerate the sample client:

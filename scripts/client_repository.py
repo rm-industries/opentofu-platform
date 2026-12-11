@@ -3,8 +3,9 @@
     python3 scripts/client_repository.py --manifest PATH --tag TAG --output DIR [--website]
 
 The repository calls the platform's reusable workflows at TAG, a release tag such as v0.5.0 or a commit SHA. It holds
-the stack registry, the client configuration, a README and AGENTS.md, `.gitignore`, a Dependabot configuration that
-bumps the platform tag, the four caller workflows, and the zone, GitHub repositories and organization stacks.
+the stack registry, the client configuration, a README and AGENTS.md, `.gitignore`, `.editorconfig`, a Dependabot
+configuration that bumps the platform tag, the four caller workflows, a credential-free PR validation workflow, and
+the zone, GitHub repositories and organization stacks.
 `--website` adds the website hosting stack. DIR must not exist yet, or be empty.
 
 Every name comes from the manifest, through `client_manifest.resolve()`. The files are the templates in
@@ -107,6 +108,9 @@ def generate(resolved, tag, website=False):
     if not TAG.fullmatch(tag):
         raise GeneratorError(f"The platform tag must be a release tag such as v0.5.0, or a commit SHA: {tag!r}.")
     values = _values(resolved, tag, website)
+    lock_text = (TEMPLATES / PROVIDER_LOCKS).read_text()
+    values["github_provider_version"] = re.search(
+        r'^provider "registry\.opentofu\.org/integrations/github" \{\n  version += "([^"]+)"', lock_text, re.M)[1]
     stacks = _stacks(website)
     roots = {root for _, root, _, _, _ in stacks}
     files = {}
@@ -119,8 +123,7 @@ def generate(resolved, tag, website=False):
         if relative == EMAIL_RECORDS and resolved["email_on_domain"]:
             continue
         files[render(relative, values)] = template.read_text()
-    locks = re.findall(r'^(provider "registry\.opentofu\.org/([^"]+)" \{\n.*?^\}\n)', (
-        TEMPLATES / PROVIDER_LOCKS).read_text(), re.M | re.S)
+    locks = re.findall(r'^(provider "registry\.opentofu\.org/([^"]+)" \{\n.*?^\}\n)', lock_text, re.M | re.S)
     locks = [(f"registry.opentofu.org/{address}", entry) for entry, address in locks]
     rows = []
     registry = {}

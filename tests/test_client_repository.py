@@ -81,7 +81,7 @@ class CallersTest(unittest.TestCase):
     def test_the_callers_are_the_sample_clients_callers_at_the_requested_tag(self):
         files = generate()
         sample = ROOT / "examples/client/.github/workflows"
-        callers = sorted(path for path in files if path.startswith(".github/workflows/"))
+        callers = sorted(path for path in files if path.startswith(".github/workflows/opentofu-"))
         self.assertEqual(callers, [f".github/workflows/opentofu-{name}.yml"
                                    for name in ("adoption", "apply", "plan", "preview")])
         for path in callers:
@@ -103,6 +103,30 @@ class CallersTest(unittest.TestCase):
             "groups": {"opentofu-platform": {"patterns": ["rm-industries/opentofu-platform*"]}},
         }])
 
+    def test_pull_requests_are_validated_with_pinned_actions_and_no_credentials(self):
+        files = generate()
+        workflows = sorted(path for path in files if path.startswith(".github/workflows/"))
+        self.assertEqual([path for path in workflows if not Path(path).name.startswith("opentofu-")],
+                         [".github/workflows/validate.yml"])
+        text = files[".github/workflows/validate.yml"]
+        validate = load(text)
+        self.assertEqual(validate["on"], {"pull_request": None})
+        self.assertEqual(validate["permissions"], {"contents": "read"})
+        self.assertEqual(sorted(validate["jobs"]), ["formatting-and-opentofu", "secret-scanning"])
+        self.assertNotIn("secrets.", text)
+        self.assertNotIn("rm-industries/opentofu-platform", text)
+        # Every action is pinned by SHA, at the same commit the platform's own validation uses.
+        platform = (ROOT / ".github/workflows/validate.yml").read_text()
+        uses = re.findall(r"uses: (\S+)", text)
+        self.assertTrue(uses)
+        for action in uses:
+            self.assertRegex(action, r"@[0-9a-f]{40}$")
+            self.assertIn(f"uses: {action}", platform)
+        for step in ("editorconfig-checker", "tofu fmt -check -recursive", "-lockfile=readonly", "validate -no-color",
+                     "gitleaks"):
+            self.assertIn(step, text)
+        self.assertIn("tofu_version_file: .opentofu-version", text)
+
     def test_a_tag_must_be_a_release_tag_or_a_commit(self):
         for tag in ("main", "v1", "v1.2", "latest", "1.2.3", "v1.2.3\n"):
             with self.subTest(tag), self.assertRaisesRegex(client_repository.GeneratorError, "release tag"):
@@ -115,6 +139,9 @@ class RepositoryFilesTest(unittest.TestCase):
         ignored = generate()[".gitignore"].splitlines()
         for pattern in (".claude/worktrees/", "*.tfstate", "*.tfvars", ".terraform/", "!.terraform.lock.hcl"):
             self.assertIn(pattern, ignored)
+
+    def test_editorconfig_matches_the_platforms(self):
+        self.assertEqual(generate()[".editorconfig"], (ROOT / ".editorconfig").read_text())
 
     def test_agents_md_points_to_the_local_plan_the_policy_first_rule_and_the_registry(self):
         agents = generate()["AGENTS.md"]
@@ -192,6 +219,9 @@ class ReadmeTest(unittest.TestCase):
     # What the README may name besides the manifest's values: the platform, and the stack, profile and file names
     # every client repository shares.
     PLATFORM = {"github.com/rm-industries/opentofu-platform", "rm-industries/opentofu-platform", "github.com",
+                "github.com/integrations/terraform-provider-github/issues/2108",
+                "integrations/terraform-provider-github#2108", "integrations/terraform-provider-github",
+                "integrations/github",
                 "opentofu-stacks.json", "opentofu-client.json", ".github/workflows", "github/workflows"}
     SHARED = {"github-repositories", "github-organization", "cloudflare-zone", "website-hosting", "production",
               "www", "-all", "p=reject", "stacks/github/repositories", "stacks/github/organization"}
@@ -199,7 +229,8 @@ class ReadmeTest(unittest.TestCase):
     VOCABULARY = {
         "App", "Cloudflare", "Credential", "DMARC", "DNSSEC", "Decisions", "Dependabot", "Email", "Everything",
         "GitHub", "ID", "IDs", "MX", "Manages", "OpenTofu", "PR", "Pages", "Public", "Pull", "README", "Resource",
-        "Root", "Rotate", "SPF", "Secrets", "Stack", "Stacks", "TLS", "The", "This", "Upgrading", "Website", "Write",
+        "Root", "Rotate", "SPF", "Secrets", "Stack", "Stacks", "TLS", "The", "This", "Upgrading", "Website",
+        "Workflows", "Write",
     }
 
     def manifest_values(self, resolved):
@@ -226,7 +257,7 @@ class ReadmeTest(unittest.TestCase):
         for name in sorted(names):
             with self.subTest(name):
                 self.assertTrue(
-                    name in self.PLATFORM | self.SHARED
+                    name in self.PLATFORM | self.SHARED or re.fullmatch(r"\d+(\.\d+)+", name)
                     or any(value in name or name in value.split() for value in values),
                     f"{name!r} is neither in the manifest nor shared by every client",
                 )
@@ -236,6 +267,16 @@ class ReadmeTest(unittest.TestCase):
         self.assertIn("Resource IDs, such as the zone, account and App installation IDs, are public by design. "
                       "Secrets and state never are", readme)
         self.assertIn("(https://github.com/rm-industries/opentofu-platform#readme)", readme)
+
+    def test_the_readme_says_the_onboarding_applies_the_outside_contributor_approval(self):
+        readme = generate()["README.md"]
+        self.assertIn("Workflows from outside contributors need approval", readme)
+        self.assertIn("onboarding's security phase", readme)
+        self.assertIn("(https://github.com/integrations/terraform-provider-github/issues/2108)", readme)
+        # The provider version the README names is the one the stacks lock.
+        version = re.search(r'integrations/github" \{\n  version += "([^"]+)"',
+                            generate()["stacks/github/organization/.terraform.lock.hcl"])[1]
+        self.assertIn(f"pins ({version})", readme)
 
     def test_the_readme_lists_each_registered_stack(self):
         files = generate(website=True)
