@@ -347,19 +347,13 @@ class HostingPreviewTest(unittest.TestCase):
         self.assertIn("| production_branch | — | <code>&quot;main&quot;</code> |", project)
         self.assertIn("| deployment | — | Direct Upload (no Git source) |", project)
 
-    def test_a_deploy_token_still_shows_its_policy_and_its_value_only_as_sensitive(self):
-        # The hosting stack no longer owns a token, so such a plan is blocked, but the preview still shows it.
+    def test_a_leftover_deploy_token_shows_only_which_fields_change(self):
+        # The hosting stack no longer owns a token, so such a plan is blocked; the generic summary still lists it.
         result = self.render(with_leftover_token(creation_plan()))
         self.assertEqual(result.returncode, 0, result.stderr)
         token = self.section(result.stdout, "cloudflare_account_token.pages_deploy")
-        self.assertIn(f"| name | — | <code>&quot;{TOKEN_NAME}&quot;</code> |", token)
-        self.assertIn("| expires_on | — | never |", token)
-        self.assertIn("| value | — | _sensitive (known after apply)_ |", token)
-        self.assertIn(
-            f"| <code>&quot;allow&quot;</code> | <code>Pages Write</code> (<code>&quot;{PERMISSION_GROUP}&quot;</code>) | "
-            f"<code>&quot;com.cloudflare.api.account.{ACCOUNT}&quot;</code> → <code>&quot;&#42;&quot;</code> |",
-            token,
-        )
+        self.assertIn("- <code>&quot;policies&quot;</code>: changed", token)
+        self.assertNotIn(TOKEN_NAME, token)
 
     def test_environment_shows_its_custom_branch_policy_allowing_only_main(self):
         result = self.render(creation_plan())

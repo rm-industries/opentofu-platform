@@ -14,6 +14,7 @@ examples/client is this script's output for examples/client-manifest.json at the
 """
 
 import argparse
+from collections import namedtuple
 import json
 from pathlib import Path
 import re
@@ -31,9 +32,9 @@ TAG = re.compile(r"v\d+\.\d+\.\d+|[0-9a-f]{40}")
 
 ZONE_ROOT = "stacks/cloudflare/zone/{{domain}}"
 WEBSITE_ROOT = "stacks/website/{{domain}}"
-# Each stack: its registry ID, template root, state identity, credential profile and what it manages. A `{{name}}`
-# in the ID or identity is a value; `{{domain_id}}` is the domain with each dot as a hyphen.
-STACKS = (
+# A `{{name}}` in a stack's ID or identity is a value; `{{domain_id}}` is the domain with each dot as a hyphen.
+Stack = namedtuple("Stack", "stack_id root identity profile manages")
+STACKS = tuple(Stack(*stack) for stack in (
     ("{{domain_label}}-zone", ZONE_ROOT, "cloudflare-zone-{{domain_id}}", "cloudflare-zone",
      "The zone's DNSSEC and TLS settings{{zone_email}}."),
     ("github-repositories", "stacks/github/repositories", "github-repositories", "github-repositories",
@@ -43,7 +44,7 @@ STACKS = (
     ("{{domain_label}}-website", WEBSITE_ROOT, "website-hosting-{{domain_id}}", "website-hosting",
      "The Cloudflare Pages project `{{pages_project}}`, its `www` and apex records, the apex redirect, and the "
      "sealed deploy token secret in `{{website_repository}}`'s `production` environment."),
-)
+))
 EMAIL_RECORDS = f"{ZONE_ROOT}/email.tf"
 
 
@@ -93,7 +94,7 @@ def _values(resolved, tag, website):
 
 
 def _stacks(website):
-    return [stack for stack in STACKS if website or stack[1] != WEBSITE_ROOT]
+    return [stack for stack in STACKS if website or stack.root != WEBSITE_ROOT]
 
 
 def _lock(stack_files, locks):
@@ -114,7 +115,7 @@ def generate(resolved, tag, website=False):
     values["github_provider_version"] = re.search(
         r'^provider "registry\.opentofu\.org/integrations/github" \{\n  version += "([^"]+)"', lock_text, re.M)[1]
     stacks = _stacks(website)
-    roots = {root for _, root, _, _, _ in stacks}
+    roots = {stack.root for stack in stacks}
     files = {}
     for template in sorted(TEMPLATES.rglob("*")):
         relative = template.relative_to(TEMPLATES).as_posix()
