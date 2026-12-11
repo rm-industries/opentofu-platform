@@ -268,7 +268,7 @@ A minimal manifest holds only the required fields. Every other name is derived f
 | `state_bucket` | no | `<organization>-opentofu-state` | An R2 bucket name. |
 | `pages_project` | no | `<organization>` | A Cloudflare Pages project name. |
 | `infrastructure_repository` | no | `infrastructure` | A GitHub repository name in the organization. |
-| `cloudflare_tokens.state`, `.read`, `.write` | no | `<CODE> OpenTofu state`, `<CODE> OpenTofu read`, `<CODE> OpenTofu write` | The Cloudflare API token names the wizard tells you to use. |
+| `cloudflare_tokens.state`, `.read`, `.write` | no | `<CODE> OpenTofu state`, `<CODE> OpenTofu read`, `<CODE> OpenTofu write` | The names of the state, read and write tokens the operator's control plane creates. |
 | `cloudflare_tokens.website` | no | `<organization> website Pages deploy` | The name of the website deploy token RM's control plane creates. |
 | `authorization` | yes | | `"missing"`, or `{approver, date, scope, agreement_link}`: `date` is `YYYY-MM-DD` and `agreement_link` is an `https://` link. |
 | `quicken_customer` | no | none | Non-empty, or `null`. |
@@ -289,24 +289,31 @@ Any name can be overridden. Titles that embed another name follow its override: 
 
 ## Bootstrap
 
-`scripts/bootstrap/wizard.sh` walks an operator through a client's bootstrap in five stages. It reads every name from the client manifest and refuses a manifest that fails the schema or the naming check:
+`scripts/bootstrap/wizard.sh` walks an operator through a client's bootstrap in three stages. It reads every name from the client manifest and refuses a manifest that fails the schema or the naming check:
 
 | Stage | What it does |
 | --- | --- |
-| 1. R2 state bucket and token | You create the state bucket and its token in the dashboard; the wizard files the token in the vault. |
-| 2. Cloudflare read and write tokens | You create the tokens; the wizard files them and saves the zone ID. |
-| 3. GitHub Apps | Creates the Plan and Deploy Apps from their manifests, installs them on all repositories and files each App's credentials in the vault. |
-| 4. 1Password Environments check | Creates nothing. Finds the two Environments, checks the vault holds every item, and proves each service account loads its own Environment and nothing else. |
-| 5. GitHub environments | Sets the `tofu-plan` and `tofu-apply` environments' variables and service-account token on the infrastructure repository. |
+| 1. GitHub Apps | Creates the Plan and Deploy Apps from their manifests, installs them on all repositories and files each App's credentials in the vault. |
+| 2. 1Password Environments check | Creates nothing. Finds the two Environments, checks the vault holds every item, and proves each service account loads its own Environment and nothing else. |
+| 3. GitHub environments | Sets the `tofu-plan` and `tofu-apply` environments' variables and service-account token on the infrastructure repository. |
 
-The wizard doesn't create the vault, the Environments or the service accounts, and doesn't fill the Environments. Before stage 4, the operator's own signed-in `op` steps create, in this order, the vault, the two Environments with their values, and the two service accounts, each with read access to the vault (a service account's access is fixed when it's created). Granting each service account its Environment is done in the 1Password web app. Stages 1 and 2 still file the Cloudflare credentials for an operator who creates them by hand; when another process creates them, skip those stages. OpenTofu itself writes nothing to 1Password.
+The wizard creates no Cloudflare credential. The operator's control plane creates the state bucket, its token and the read and write tokens, named by `cloudflare_tokens`, and the operator's op script files them in the vault with the field labels below. The wizard doesn't create the vault, the Environments or the service accounts, and doesn't fill the Environments. Before stage 2, the operator's own signed-in `op` steps create, in this order, the vault, the two Environments with their values, and the two service accounts, each with read access to the vault (a service account's access is fixed when it's created). Granting each service account its Environment is done in the 1Password web app. OpenTofu itself writes nothing to 1Password.
+
+Stage 2 reads each item by its manifest title and these field labels (`ITEM_FIELDS` in `scripts/bootstrap/helper.py`); whatever files the items must use them:
+
+| Item | Fields |
+| --- | --- |
+| `r2-state` | `access key`, `secret access key` |
+| `cloudflare-read`, `cloudflare-write`, `plan-service-account`, `deploy-service-account` | `credential` |
+| `passphrase` | `password` |
+| `plan-app`, `deploy-app` | `app_id`, `installation_id`, `private_key` (stage 1 files them) |
 
 ```sh
 scripts/bootstrap/wizard.sh --manifest client.json                      # run every stage not yet done
-scripts/bootstrap/wizard.sh --manifest client.json --from 3             # rerun stage 3 and every stage after it
-scripts/bootstrap/wizard.sh --manifest client.json --stage 3            # run stage 3 alone, done or not
+scripts/bootstrap/wizard.sh --manifest client.json --from 2             # rerun stage 2 and every stage after it
+scripts/bootstrap/wizard.sh --manifest client.json --stage 1            # run stage 1 alone, done or not
 scripts/bootstrap/wizard.sh --manifest client.json --dry-run            # print every stage's steps; run nothing
-scripts/bootstrap/wizard.sh --manifest client.json --dry-run --stage 4  # print one stage's steps
+scripts/bootstrap/wizard.sh --manifest client.json --dry-run --stage 2  # print one stage's steps
 scripts/bootstrap/wizard.sh --status                                    # show which stages are done
 ```
 
@@ -317,7 +324,7 @@ The wizard also reads two identifiers that aren't names:
 | Variable | Default |
 | --- | --- |
 | `BOOTSTRAP_VAULT_ID`, the ID of the manifest's vault | none: required |
-| `BOOTSTRAP_CLOUDFLARE_ACCOUNT_ID` | none: asked for, or saved by stage 1 |
+| `BOOTSTRAP_CLOUDFLARE_ACCOUNT_ID`, the account that holds the zone and state bucket | none: stage 3 needs it |
 
 The Apps are created before the infrastructure repository exists, so their manifests send GitHub back to the organization page (`https://github.com/<organization>`, with `?code=…&state=…`), and their inactive webhook points there too. Copy that whole address-bar URL into the wizard.
 

@@ -179,7 +179,7 @@ DRY_RUN=""
 # Identifiers that aren't names, so they aren't in the manifest.
 # The client's existing vault in the shared 1Password account. The wizard never creates a vault.
 DEFAULT_VAULT_ID="${BOOTSTRAP_VAULT_ID:-}"
-# The Cloudflare account; offered as the default for the saved CLOUDFLARE_ACCOUNT_ID.
+# The Cloudflare account that holds the client's zone and state bucket; stage 3 saves it.
 DEFAULT_CLOUDFLARE_ACCOUNT_ID="${BOOTSTRAP_CLOUDFLARE_ACCOUNT_ID:-}"
 
 helper() { python3 "$HELPER" "$@"; }
@@ -199,10 +199,7 @@ load_manifest() {
   VAULT_NAME=$(helper name onepassword.vault)
   BUCKET=$(helper name state_bucket)
   ZONE=$(helper name domain)
-  STATE_TOKEN=$(helper name cloudflare_tokens.state)
-  READ_TOKEN=$(helper name cloudflare_tokens.read)
-  WRITE_TOKEN=$(helper name cloudflare_tokens.write)
-  # The zone ID, once the domain is bought; empty before. Used when stage 2 was skipped.
+  # The zone ID, once the domain is bought; empty before.
   DEFAULT_CLOUDFLARE_ZONE_ID=$(helper name zone_id)
 }
 
@@ -241,15 +238,6 @@ service_account_name() { helper role "$1" service_account; }
 github_environment() { helper role "$1" github_environment; }
 item_title() { helper item-title "$1"; }
 
-# ask_id KEY "Prompt" asks until the value passes the state file's format check.
-ask_id() {
-  if dry; then ask "$1" "$2"; return 0; fi
-  while true; do
-    ask "$1" "$2" || fail "No input; stopping."
-    st_set "$1" "${!1}" && return 0
-  done
-}
-
 # ref ITEM FIELD prints the op:// reference for a canonical vault item field.
 ref() {
   local item_id
@@ -259,36 +247,6 @@ ref() {
 item_exists() {
   dry && return 1
   vault_helper find-item "$1" >/dev/null 2>&1
-}
-
-# store_secret_item ITEM "Prompt"... captures one hidden value per prompt and
-# files them in the vault. Keeps an existing item unless the human replaces it.
-store_secret_item() {
-  local item="$1" vault_id title; shift
-  title=$(item_title "$item")
-  if dry; then
-    local prompt
-    for prompt in "$@"; do would "ask: $prompt"; done
-    if (( $# > 1 )); then would "store them in the vault item '$title'"; else would "store it in the vault item '$title'"; fi
-    return 0
-  fi
-  vault_id=$(st_get VAULT_ID)
-  if item_exists "$item"; then
-    note "Already in the vault: $title."
-    confirm "Replace it with a new value?" || return 0
-    op item delete "$(vault_helper find-item "$item")" --vault "$vault_id" --archive >/dev/null
-  fi
-  local values=() prompt
-  for prompt in "$@"; do
-    _WIZARD_SECRET=""
-    ask_secret _WIZARD_SECRET "$prompt" || fail "No input; stopping."
-    [[ -n "$_WIZARD_SECRET" ]] || fail "Empty value; stopping."
-    values+=("$_WIZARD_SECRET")
-  done
-  unset _WIZARD_SECRET
-  printf '%s\0' "${values[@]}" | vault_helper store-item "$item"
-  values=()
-  printf '  %s✓ stored%s %s in the vault\n' "$GREEN" "$RESET" "$title"
 }
 
 preflight() {
@@ -314,75 +272,6 @@ ensure_vault() {
 }
 
 # ── Stage 1 ────────────────────────────────────────────────────────────────
-stage_1() {
-  ensure_vault
-  say "Find the Cloudflare account ID: it's the 32-character hex string in the"
-  say "dashboard URL after you pick the $ORG account, also shown under Account home → ⋯ → Copy account ID."
-  open_url "https://dash.cloudflare.com/"
-  [[ -n "$(st_get CLOUDFLARE_ACCOUNT_ID)" || -z "$DEFAULT_CLOUDFLARE_ACCOUNT_ID" ]] \
-    || st_set CLOUDFLARE_ACCOUNT_ID "$DEFAULT_CLOUDFLARE_ACCOUNT_ID"
-  ask_id CLOUDFLARE_ACCOUNT_ID "Cloudflare account ID:"
-  local account="$CLOUDFLARE_ACCOUNT_ID"
-
-  printf '\n'; say "Create the state bucket:"
-  open_url "https://dash.cloudflare.com/$account/r2/overview"
-  step "R2 Object Storage → Create bucket."
-  step "Bucket name: $BUCKET. Location: Automatic. Default storage class: Standard. Create bucket."
-  step "Open the bucket → Settings → Object lifecycle rules. Delete any rule that deletes objects."
-  note "  (The built-in rule that only aborts incomplete multipart uploads can stay.)"
-  pause "Press Enter once the bucket exists."
-
-  printf '\n'; say "Create the state token:"
-  step "R2 Object Storage → Manage API tokens (the {} API button) → Create Account API token."
-  step "Token name: $STATE_TOKEN. Permissions: Object Read & Write."
-  step "Specify bucket(s): Apply to specific buckets only → $BUCKET. TTL: Forever."
-  step "Create API Token. The next page shows the Access Key ID and Secret Access Key once."
-  store_secret_item r2-state "Paste the Access Key ID (hidden):" "Paste the Secret Access Key (hidden):"
-
-  st_set R2_STATE_ENDPOINT "https://$account.r2.cloudflarestorage.com"
-  st_set R2_STATE_REGION auto
-  if dry; then would "check the state token can list $BUCKET"; return 0; fi
-  say "Checking the token can list $BUCKET…"
-  { op read --no-newline "$(ref r2-state "access key")"; printf '\0'
-    op read --no-newline "$(ref r2-state "secret access key")"; } \
-    | helper r2-check --endpoint "$(st_get R2_STATE_ENDPOINT)" --bucket "$BUCKET"
-}
-
-# ── Stage 2 ────────────────────────────────────────────────────────────────
-stage_2() {
-  ensure_vault
-  local account; account=$(st_get CLOUDFLARE_ACCOUNT_ID)
-  [[ -n "$account" ]] || fail "Run stage 1 first: the Cloudflare account ID is missing."
-  say "Create the read token (planning only):"
-  open_url "https://dash.cloudflare.com/$account/api-tokens"
-  step "Manage Account → Account API Tokens → Create Token."
-  step "Use the 'Read all resources' template. Name it $READ_TOKEN."
-  step "Account resources: Include → the $ORG account. Zone resources: Include → All zones from that account."
-  step "Continue to summary → Create Token, then copy it."
-  store_secret_item cloudflare-read "Paste the read token (hidden):"
-  if dry; then
-    would "check the read token is active, save the $ZONE zone ID and check $BUCKET has no object-deleting lifecycle rules"
-  else
-    op read --no-newline "$(ref cloudflare-read credential)" | helper cloudflare-verify --account-id "$account"
-    local zone_id
-    zone_id=$(op read --no-newline "$(ref cloudflare-read credential)" | helper cloudflare-zone-id --zone "$ZONE")
-    st_set CLOUDFLARE_ZONE_ID "$zone_id"
-    op read --no-newline "$(ref cloudflare-read credential)" \
-      | helper cloudflare-bucket-check --account-id "$account" --bucket "$BUCKET"
-  fi
-
-  printf '\n'; say "Create the write token (applies only):"
-  step "Create Token → Create Custom Token. Name it $WRITE_TOKEN."
-  step "Add one permission row for every row in the read token, choosing Edit instead of Read"
-  step "wherever Cloudflare offers Edit (keep Read where it doesn't), for both Account and Zone."
-  step "Same resources as the read token: the $ORG account and all its zones."
-  step "Continue to summary → Create Token, then copy it."
-  store_secret_item cloudflare-write "Paste the write token (hidden):"
-  if dry; then would "check the write token is active"; return 0; fi
-  op read --no-newline "$(ref cloudflare-write credential)" | helper cloudflare-verify --account-id "$account"
-}
-
-# ── Stage 3 ────────────────────────────────────────────────────────────────
 create_app() {
   local role="$1" upper name; upper=$(role_upper "$role"); name=$(app_name "$role")
   if ! dry && [[ -n "$(st_get "${upper}_APP_ID")" ]]; then return 0; fi
@@ -419,7 +308,7 @@ create_app() {
   rm -rf "$form_dir"
   local app_id app_slug
   read -r app_id app_slug <<<"$output" || true
-  [[ -n "$app_id" ]] || fail "The App wasn't stored. Delete any half-created App and rerun: --stage 3"
+  [[ -n "$app_id" ]] || fail "The App wasn't stored. Delete any half-created App and rerun: --stage 1"
   st_set "${upper}_APP_ID" "$app_id"
   st_set "${upper}_APP_SLUG" "$app_slug"
   printf '  %s✓ stored%s the App ID and private key in the vault\n' "$GREEN" "$RESET"
@@ -433,7 +322,7 @@ create_app() {
 install_app() {
   local role="$1" upper slug app_id installation selection; upper=$(role_upper "$role")
   slug=$(st_get "${upper}_APP_SLUG"); app_id=$(st_get "${upper}_APP_ID")
-  [[ -n "$app_id" && -n "$slug" ]] || fail "No $(role_title "$role") App ID or slug is saved. Rerun: --stage 3"
+  [[ -n "$app_id" && -n "$slug" ]] || fail "No $(role_title "$role") App ID or slug is saved. Rerun: --stage 1"
   if dry; then
     say "Install the App on every $ORG repository:"
     open_url "https://github.com/apps/$slug/installations/new"
@@ -462,7 +351,7 @@ install_app() {
   printf '  %s✓ recorded%s the installation ID in the vault\n' "$GREEN" "$RESET"
 }
 
-stage_3() {
+stage_1() {
   ensure_vault
   local role
   for role in plan deploy; do
@@ -472,10 +361,11 @@ stage_3() {
   done
 }
 
-# ── Stage 4 ────────────────────────────────────────────────────────────────
+# ── Stage 2 ────────────────────────────────────────────────────────────────
 # The wizard creates nothing here. The operator's own `op` steps create the vault, the Environments and the
 # service accounts (each with read access to the vault) and fill the Environments, and each service account is
-# granted its Environment in the 1Password web app. This stage finds the Environments and proves each service
+# granted its Environment in the 1Password web app. The state token and the Cloudflare read and write tokens come
+# from the operator's control plane, which files them with the labels in helper.py's ITEM_FIELDS. This stage finds the Environments and proves each service
 # account loads its own Environment and nothing else.
 # The items the vault holds once every credential is filed.
 VAULT_ITEMS=(r2-state cloudflare-read cloudflare-write passphrase plan-app deploy-app
@@ -503,7 +393,7 @@ check_vault_items() {
   (( ${#missing[@]} == 0 )) || fail "Missing from the vault: ${missing[*]}. File them first."
   for item in plan-app deploy-app; do
     op read --no-newline "$(ref "$item" installation_id)" >/dev/null 2>&1 \
-      || fail "$(item_title "$item") has no installation ID. Rerun: --stage 3"
+      || fail "$(item_title "$item") has no installation ID. Rerun: --stage 1"
   done
   printf '  %s✓ every canonical item is in the vault%s\n' "$GREEN" "$RESET"
 }
@@ -522,7 +412,7 @@ verify_op_environment() {
     --app-id "$(st_get "${upper}_APP_ID")"
 }
 
-stage_4() {
+stage_2() {
   ensure_vault
   local role
   say "This stage creates nothing in 1Password: it checks the vault, Environments and service accounts."
@@ -536,7 +426,7 @@ stage_4() {
   pause
 }
 
-# ── Stage 5 ────────────────────────────────────────────────────────────────
+# ── Stage 3 ────────────────────────────────────────────────────────────────
 GITHUB_ENVIRONMENT_VARIABLES=(OPENTOFU_CREDENTIAL_SOURCE OP_ENVIRONMENT_ID R2_STATE_ENDPOINT R2_STATE_REGION
                               CLOUDFLARE_ACCOUNT_ID CLOUDFLARE_ZONE_ID)
 
@@ -589,14 +479,15 @@ configure_github_environment() {
   (( ${#missing[@]} == 0 )) || fail "$environment is missing: ${missing[*]}"
 }
 
-# ensure_derived_ids fills the non-secret IDs stage 5 needs when earlier stages were skipped.
+# ensure_derived_ids fills the non-secret IDs stage 3 needs: the Cloudflare account from
+# BOOTSTRAP_CLOUDFLARE_ACCOUNT_ID and the zone from the manifest's zone_id.
 ensure_derived_ids() {
   dry && return 0
   local account
   [[ -n "$(st_get CLOUDFLARE_ACCOUNT_ID)" || -n "$DEFAULT_CLOUDFLARE_ACCOUNT_ID" ]] \
-    || fail "Run stage 1 or set BOOTSTRAP_CLOUDFLARE_ACCOUNT_ID."
+    || fail "Set BOOTSTRAP_CLOUDFLARE_ACCOUNT_ID to the Cloudflare account that holds $ZONE and $BUCKET."
   [[ -n "$(st_get CLOUDFLARE_ZONE_ID)" || -n "$DEFAULT_CLOUDFLARE_ZONE_ID" ]] \
-    || fail "No zone ID for $ZONE yet: once the domain is bought, set zone_id in the client manifest or run stage 2."
+    || fail "No zone ID for $ZONE yet: once the domain is bought, set zone_id in the client manifest."
   [[ -n "$(st_get CLOUDFLARE_ACCOUNT_ID)" ]] || st_set CLOUDFLARE_ACCOUNT_ID "$DEFAULT_CLOUDFLARE_ACCOUNT_ID"
   account=$(st_get CLOUDFLARE_ACCOUNT_ID)
   [[ -n "$(st_get R2_STATE_ENDPOINT)" ]] || st_set R2_STATE_ENDPOINT "https://$account.r2.cloudflarestorage.com"
@@ -604,7 +495,7 @@ ensure_derived_ids() {
   [[ -n "$(st_get CLOUDFLARE_ZONE_ID)" ]] || st_set CLOUDFLARE_ZONE_ID "$DEFAULT_CLOUDFLARE_ZONE_ID"
 }
 
-stage_5() {
+stage_3() {
   ensure_derived_ids
   say "This creates or updates the $(github_environment plan) and $(github_environment deploy) environments on $REPO."
   confirm "Continue?" || fail "Stopping."
