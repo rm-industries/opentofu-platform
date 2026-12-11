@@ -2,34 +2,17 @@
   example-org infrastructure bootstrap: dry run
   Nothing is created, changed or stored. Values found while running show as <NAME>.
 
-▸ Stage 3/6 · GitHub Apps
-  [dry run] use the 1Password vault 'Example Client' (its ID from BOOTSTRAP_VAULT_ID)
+▸ Stage 3/3 · GitHub environments
+  This creates or updates the tofu-plan and tofu-apply environments on example-org/infrastructure.
+  [dry run] confirm: Continue?
 
-  EX OpenTofu Plan
-  [dry run] write a local form that posts the EX OpenTofu Plan App manifest to GitHub
-  A local page posts the App manifest to GitHub (you must be an owner of example-org).
-  ↗ open file://<temporary directory>/plan-app.html
-  • On GitHub, keep the pre-filled name, EX OpenTofu Plan, and click Create GitHub App.
-  • GitHub then opens the example-org/infrastructure page with ?code=…&state=… in the address bar.
-  • Copy the whole address-bar URL. The code works once, within an hour.
-  [dry run] ask: Paste the URL (hidden):
-  [dry run] exchange the code and store the App's ID and private key in the vault item 'GitHub App - EX OpenTofu Plan'
-  Install the App on every example-org repository:
-  ↗ open https://github.com/apps/<PLAN_APP_SLUG>/installations/new
-  • Choose example-org → All repositories → Install.
-  [dry run] record the installation ID in the vault item 'GitHub App - EX OpenTofu Plan'
+  tofu-plan
+  [dry run] create or update the tofu-plan environment on example-org/infrastructure, deploying from main only
+  [dry run] set its variables: OPENTOFU_CREDENTIAL_SOURCE OP_ENVIRONMENT_ID R2_STATE_ENDPOINT R2_STATE_REGION CLOUDFLARE_ACCOUNT_ID CLOUDFLARE_ZONE_ID
+  [dry run] set its secret OP_SERVICE_ACCOUNT_TOKEN from the vault item 'Service Account Auth Token: EX OpenTofu Plan'
 
-  EX OpenTofu Deploy
-  [dry run] write a local form that posts the EX OpenTofu Deploy App manifest to GitHub
-  A local page posts the App manifest to GitHub (you must be an owner of example-org).
-  ↗ open file://<temporary directory>/deploy-app.html
-  • On GitHub, keep the pre-filled name, EX OpenTofu Deploy, and click Create GitHub App.
-  • GitHub then opens the example-org/infrastructure page with ?code=…&state=… in the address bar.
-  • Copy the whole address-bar URL. The code works once, within an hour.
-  [dry run] ask: Paste the URL (hidden):
-  [dry run] exchange the code and store the App's ID and private key in the vault item 'GitHub App - EX OpenTofu Deploy'
-  Install the App on every example-org repository:
-  ↗ open https://github.com/apps/<DEPLOY_APP_SLUG>/installations/new
-  • Choose example-org → All repositories → Install.
-  [dry run] record the installation ID in the vault item 'GitHub App - EX OpenTofu Deploy'
+  tofu-apply
+  [dry run] create or update the tofu-apply environment on example-org/infrastructure, deploying from main only
+  [dry run] set its variables: OPENTOFU_CREDENTIAL_SOURCE OP_ENVIRONMENT_ID R2_STATE_ENDPOINT R2_STATE_REGION CLOUDFLARE_ACCOUNT_ID CLOUDFLARE_ZONE_ID
+  [dry run] set its secret OP_SERVICE_ACCOUNT_TOKEN from the vault item 'Service Account Auth Token: EX OpenTofu Deploy'
 

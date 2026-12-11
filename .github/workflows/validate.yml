@@ -81,6 +81,9 @@ jobs:
       # outputs, with a fake op, gh and tofu. No credential exists in this job.
       - name: Run the sample client through the reusable workflows
         run: python3 -m unittest discover -s tests -p test_sample_client.py -v
+      - name: Run the sample client's Stack guards
+        working-directory: examples/client
+        run: python3 -m unittest discover -s tests -v
 
   secret-scanning:
     name: Secret scanning

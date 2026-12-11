@@ -175,7 +175,29 @@ OPENTOFU_CLIENT_ROOT=/path/to/client /path/to/opentofu-platform/scripts/local-pl
 
 ## Sample client
 
-[`examples/client`](examples/client) is a minimal client repository: a registry, the client configuration, an organization stack, a website hosting stack, the four callers and a Dependabot configuration. The **Sample client** check validates its stacks and runs it through the reusable workflows with `tests/workflow_harness.py`. The harness checks each call against the workflow's declared inputs, secrets and permissions, then runs the jobs with a fake `op`, `gh` and `tofu`, so stack selection, the PR preview comment and the policy classification run end to end without credentials.
+[`examples/client`](examples/client) is the [generator](#generating-a-client-repository)'s output for [`examples/client-manifest.json`](examples/client-manifest.json) with the website stack, at the tag in `Harness.DEFAULT_TAG`. `tests/test_client_repository.py` fails if the two differ. The **Sample client** check validates its stacks and runs it through the reusable workflows with `tests/workflow_harness.py`. The harness checks each call against the workflow's declared inputs, secrets and permissions, then runs the jobs with a fake `op`, `gh` and `tofu`, so stack selection, the PR preview comment and the policy classification run end to end without credentials.
+
+## Generating a client repository
+
+`scripts/client_repository.py` writes a new client infrastructure repository from a [client manifest](#client-manifest):
+
+```sh
+python3 scripts/client_repository.py --manifest client.json --tag vX.Y.Z --output ../infrastructure [--website]
+```
+
+It writes the stack registry, `opentofu-client.json`, `.opentofu-version`, a README with only that client's stacks and decisions, AGENTS.md, `.gitignore`, `.editorconfig`, the Dependabot configuration, the four callers pinned at `--tag`, a credential-free `validate.yml` (formatting, `tofu validate` against the lock files, the **Stack guards** check in `tests/test_stack_guards.py`, and gitleaks on each PR), and these stacks, each with its lock file:
+
+- the zone: DNSSEC and TLS settings, plus null MX, SPF `-all` and DMARC `p=reject` when `email_on_domain` is `false`
+- the GitHub repositories stack, which adopts the infrastructure repository itself with `imports.txt`
+- the organization settings, with Dependabot and the dependency graph on for new repositories. They are adopted, never created: `github_organization_settings` is a singleton, so the policy blocks a create, which would overwrite every live setting. Before the stack's first plan, its `imports.txt` binds it to the organization's numeric ID and `organization.tf` declares the live settings, and `opentofu-adoption.yml` imports it. The setting that makes outside contributors' workflows need approval isn't among them: the pinned GitHub provider can't manage it, so onboarding applies it, and the generated README says so.
+- with `--website`, the website hosting stack. It creates no Cloudflare token: RM's control plane creates the website deploy token, and the stack sets the `production` environment's `CLOUDFLARE_API_TOKEN` secret from that token sealed with the environment's public key (`value_encrypted` and `key_id`). The two locals in its `github.tf`, `cloudflare_api_token_ciphertext` and `cloudflare_api_token_key_id`, start as placeholders the plan refuses; fill them from `gh secret set CLOUDFLARE_API_TOKEN --no-store --env production --repo <organization>/<organization>.github.io` and `gh api repos/<organization>/<organization>.github.io/environments/production/secrets/public-key --jq .key_id`. Stack guards refuses a plain `value` or `plaintext_value` (other than the public account ID), `ignore_changes` on a secret, and any `cloudflare_account_token` in the client repository.
+
+The output directory must not exist or be empty. The files come from the templates in `scripts/client_template/`. To change what every client gets, edit a template and regenerate the sample client:
+
+```sh
+rm -r examples/client
+python3 scripts/client_repository.py --manifest examples/client-manifest.json --tag <Harness.DEFAULT_TAG> --website --output examples/client
+```
 
 ## Client configuration
 
@@ -194,7 +216,7 @@ A client repository describes itself in `opentofu-client.json`, beside its stack
 | Field | Used by | Meaning |
 | --- | --- | --- |
 | `zone` | `cloudflare-zone`, `website-hosting` | The Cloudflare zone. The zone profile owns its apex SPF and null MX records and `_dmarc`. The hosting profile owns the apex and `www` website records. |
-| `website.repository` | `website-hosting` | The GitHub repository whose `production` environment receives the Pages deploy token. |
+| `website.repository` | `website-hosting` | The GitHub repository whose `production` environment receives the sealed Pages deploy token. |
 | `website.pages_project` | `website-hosting` | The Cloudflare Pages project and its custom domains. |
 
 Every field is optional. When a field is missing, or the file is, no profile owns the resources that field names, so their plans are blocked. A field of the wrong type is an error. The `github-repositories` profile doesn't read the file. Its values come from the [client manifest](#client-manifest), which stays in the operator's private repository.
@@ -208,6 +230,7 @@ python3 scripts/client_manifest.py validate client.json        # every schema er
 python3 scripts/client_manifest.py check-names client.json     # every naming-convention violation; exit 1 if any
 python3 scripts/client_manifest.py resolve client.json         # the manifest with every default filled in
 python3 scripts/client_manifest.py get client.json onepassword.vault
+python3 scripts/client_manifest.py zone-id client.json         # the zone ID; exit 1 until the domain is bought
 python3 scripts/client_manifest.py authorization client.json [--require]
 ```
 
@@ -230,7 +253,7 @@ A minimal manifest holds only the required fields. Every other name is derived f
 | `display_name` | yes | | Non-empty. Used in human-facing names. |
 | `organization` | yes | | The GitHub organization. |
 | `domain` | yes | | Lower case, such as `example.com`. |
-| `zone_id` | no | none until known | 32 hex characters. |
+| `zone_id` | no | none until the domain is bought | 32 hex characters, or `null`: a resolved manifest holds `null` until then and still loads. Anything scoped to the zone stops with an error while it's missing. |
 | `email_on_domain` | yes | | `true` or `false`. |
 | `onepassword.vault` | no | the display name | |
 | `onepassword.environments.plan`, `.deploy` | no | `<CODE> CI - Plan`, `<CODE> CI - Deploy` | `<CODE> CI - <Role>`. The two must differ. |
@@ -245,10 +268,10 @@ A minimal manifest holds only the required fields. Every other name is derived f
 | `state_bucket` | no | `<organization>-opentofu-state` | An R2 bucket name. |
 | `pages_project` | no | `<organization>` | A Cloudflare Pages project name. |
 | `infrastructure_repository` | no | `infrastructure` | A GitHub repository name in the organization. |
-| `cloudflare_tokens.state`, `.read`, `.write` | no | `<CODE> OpenTofu state`, `<CODE> OpenTofu read`, `<CODE> OpenTofu write` | The Cloudflare API token names the wizard tells you to use. |
-| `cloudflare_tokens.website` | no | `<organization> website Pages deploy` | The name of the website deploy token OpenTofu creates. |
+| `cloudflare_tokens.state`, `.read`, `.write` | no | `<CODE> OpenTofu state`, `<CODE> OpenTofu read`, `<CODE> OpenTofu write` | The names of the state, read and write tokens the operator's control plane creates. |
+| `cloudflare_tokens.website` | no | `<organization> website Pages deploy` | The name of the website deploy token RM's control plane creates. |
 | `authorization` | yes | | `"missing"`, or `{approver, date, scope, agreement_link}`: `date` is `YYYY-MM-DD` and `agreement_link` is an `https://` link. |
-| `quicken_customer` | no | none | Non-empty. |
+| `quicken_customer` | no | none | Non-empty, or `null`. |
 
 Any name can be overridden. Titles that embed another name follow its override: overriding `github_apps.plan` also changes the default `plan-app` item title. The validator reports every error at once, rejects unknown fields, rejects control characters (`\x00`–`\x1f`, `\x7f`) in every text field, and rejects two items with the same title.
 
@@ -260,30 +283,50 @@ Any name can be overridden. Titles that embed another name follow its override: 
 - A service-account token keeps 1Password's own title, `Service Account Auth Token: <service account>`.
 - A GitHub App's credentials are titled `GitHub App - <App name>`.
 - No part of a name or title may hold a dash or look-alike: a hyphen, en or em dash, minus sign (U+2212), non-breaking hyphen, small or fullwidth hyphen-minus, or any other Unicode dash.
-- Each item has its category: Cloudflare credentials and service-account tokens are `API_CREDENTIAL`, the passphrase is `PASSWORD`, and GitHub App items are `SECURE_NOTE`. The wizard creates each item with the category the manifest resolves.
+- Each item has its category: Cloudflare credentials and service-account tokens are `API_CREDENTIAL`, the passphrase is `PASSWORD`, and GitHub App items are `SECURE_NOTE`. Each item is created with the category the manifest resolves.
 
 **The authorization** may be `"missing"`, so technical work can start before the agreement is signed. `authorization` prints `recorded` or `missing`. A missing agreement is a warning by default. With `--require`, it is refused (exit 1). Onboarding phases warn, and handover requires it.
 
 ## Bootstrap
 
-`scripts/bootstrap/wizard.sh` walks an operator through creating a client's state bucket, Cloudflare tokens, GitHub Apps, 1Password items, Environments and service accounts, and GitHub environments. It reads every name from the client manifest and refuses a manifest that fails the schema or the naming check:
+`scripts/bootstrap/wizard.sh` walks an operator through a client's bootstrap in three stages. It reads every name from the client manifest and refuses a manifest that fails the schema or the naming check:
+
+| Stage | What it does |
+| --- | --- |
+| 1. GitHub Apps | Creates the Plan and Deploy Apps from their manifests, installs them on all repositories and files each App's credentials in the vault. |
+| 2. 1Password Environments check | Creates nothing. Finds the two Environments, checks the vault holds every item, and proves each service account loads its own Environment and nothing else. |
+| 3. GitHub environments | Sets the `tofu-plan` and `tofu-apply` environments' variables and service-account token on the infrastructure repository. |
+
+The wizard creates no Cloudflare credential. The operator's control plane creates the state bucket, its token and the read and write tokens, named by `cloudflare_tokens`, and the operator's op script files them in the vault with the field labels below. The wizard doesn't create the vault, the Environments or the service accounts, and doesn't fill the Environments. Before stage 2, the operator's own signed-in `op` steps create, in this order, the vault, the two Environments with their values, and the two service accounts, each with read access to the vault (a service account's access is fixed when it's created). Granting each service account its Environment is done in the 1Password web app. OpenTofu itself writes nothing to 1Password.
+
+Stage 2 reads each item by its manifest title and these field labels (`ITEM_FIELDS` in `scripts/bootstrap/helper.py`); whatever files the items must use them:
+
+| Item | Fields |
+| --- | --- |
+| `r2-state` | `access key`, `secret access key` |
+| `cloudflare-read`, `cloudflare-write`, `plan-service-account`, `deploy-service-account` | `credential` |
+| `passphrase` | `password` |
+| `plan-app`, `deploy-app` | `app_id`, `installation_id`, `private_key` (stage 1 files them) |
 
 ```sh
 scripts/bootstrap/wizard.sh --manifest client.json                      # run every stage not yet done
-scripts/bootstrap/wizard.sh --manifest client.json --from 3             # rerun stage 3 and every stage after it
+scripts/bootstrap/wizard.sh --manifest client.json --from 2             # rerun stage 2 and every stage after it
+scripts/bootstrap/wizard.sh --manifest client.json --stage 1            # run stage 1 alone, done or not
 scripts/bootstrap/wizard.sh --manifest client.json --dry-run            # print every stage's steps; run nothing
-scripts/bootstrap/wizard.sh --manifest client.json --dry-run --stage 5  # print one stage's steps
+scripts/bootstrap/wizard.sh --manifest client.json --dry-run --stage 2  # print one stage's steps
 scripts/bootstrap/wizard.sh --status                                    # show which stages are done
 ```
 
-`BOOTSTRAP_MANIFEST` can stand in for `--manifest`. A dry run prints each step with the manifest's names, shows values the wizard finds while running as `<NAME>`, and calls neither `op` nor `gh`. The expected dry-run output for the fixture manifest is in `tests/fixtures/bootstrap-dry-run/`.
+`BOOTSTRAP_MANIFEST` can stand in for `--manifest`. `--stage` and `--from` can't be combined. A dry run prints each step with the manifest's names, shows values the wizard finds while running as `<NAME>`, and calls neither `op` nor `gh`. The expected dry-run output for the fixture manifest is in `tests/fixtures/bootstrap-dry-run/`.
 
 The wizard also reads two identifiers that aren't names:
 
 | Variable | Default |
 | --- | --- |
 | `BOOTSTRAP_VAULT_ID`, the ID of the manifest's vault | none: required |
-| `BOOTSTRAP_CLOUDFLARE_ACCOUNT_ID` | none: asked for, or saved by stage 1 |
+| `BOOTSTRAP_CLOUDFLARE_ACCOUNT_ID`, the account that holds the zone and state bucket | none: stage 3 needs it |
+
+The Apps are created before the infrastructure repository exists, so their manifests send GitHub back to the organization page (`https://github.com/<organization>`, with `?code=…&state=…`), and their inactive webhook points there too. Copy that whole address-bar URL into the wizard.
 
 The App manifests it posts to GitHub grant Issues: read to the Plan App and write to the Deploy App.
 

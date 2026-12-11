@@ -1,0 +1,9 @@
+{
+  "code": "EX",
+  "display_name": "Example Org",
+  "organization": "example-org",
+  "domain": "example.com",
+  "email_on_domain": false,
+  "pages_project": "example-site",
+  "authorization": "missing"
+}

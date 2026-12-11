@@ -2,27 +2,34 @@
   example-org infrastructure bootstrap: dry run
   Nothing is created, changed or stored. Values found while running show as <NAME>.
 
-▸ Stage 1/6 · R2 state bucket and token
+▸ Stage 1/3 · GitHub Apps
   [dry run] use the 1Password vault 'Example Client' (its ID from BOOTSTRAP_VAULT_ID)
-  Find the Cloudflare account ID: it's the 32-character hex string in the
-  dashboard URL after you pick the example-org account, also shown under Account home → ⋯ → Copy account ID.
-  ↗ open https://dash.cloudflare.com/
-  [dry run] ask: Cloudflare account ID:
 
-  Create the state bucket:
-  ↗ open https://dash.cloudflare.com/<CLOUDFLARE_ACCOUNT_ID>/r2/overview
-  • R2 Object Storage → Create bucket.
-  • Bucket name: example-org-opentofu-state. Location: Automatic. Default storage class: Standard. Create bucket.
-  • Open the bucket → Settings → Object lifecycle rules. Delete any rule that deletes objects.
-    (The built-in rule that only aborts incomplete multipart uploads can stay.)
+  EX OpenTofu Plan
+  [dry run] write a local form that posts the EX OpenTofu Plan App manifest to GitHub
+  A local page posts the App manifest to GitHub (you must be an owner of example-org).
+  ↗ open file://<temporary directory>/plan-app.html
+  • On GitHub, keep the pre-filled name, EX OpenTofu Plan, and click Create GitHub App.
+  • GitHub then opens the example-org organization page with ?code=…&state=… in the address bar.
+  • Copy the whole address-bar URL. The code works once, within an hour.
+  [dry run] ask: Paste the URL (hidden):
+  [dry run] exchange the code and store the App's ID and private key in the vault item 'GitHub App - EX OpenTofu Plan'
+  Install the App on every example-org repository:
+  ↗ open https://github.com/apps/<PLAN_APP_SLUG>/installations/new
+  • Choose example-org → All repositories → Install.
+  [dry run] record the installation ID in the vault item 'GitHub App - EX OpenTofu Plan'
 
-  Create the state token:
-  • R2 Object Storage → Manage API tokens (the {} API button) → Create Account API token.
-  • Token name: EX OpenTofu state. Permissions: Object Read & Write.
-  • Specify bucket(s): Apply to specific buckets only → example-org-opentofu-state. TTL: Forever.
-  • Create API Token. The next page shows the Access Key ID and Secret Access Key once.
-  [dry run] ask: Paste the Access Key ID (hidden):
-  [dry run] ask: Paste the Secret Access Key (hidden):
-  [dry run] store them in the vault item 'Cloudflare - EX - OpenTofu State'
-  [dry run] check the state token can list example-org-opentofu-state
+  EX OpenTofu Deploy
+  [dry run] write a local form that posts the EX OpenTofu Deploy App manifest to GitHub
+  A local page posts the App manifest to GitHub (you must be an owner of example-org).
+  ↗ open file://<temporary directory>/deploy-app.html
+  • On GitHub, keep the pre-filled name, EX OpenTofu Deploy, and click Create GitHub App.
+  • GitHub then opens the example-org organization page with ?code=…&state=… in the address bar.
+  • Copy the whole address-bar URL. The code works once, within an hour.
+  [dry run] ask: Paste the URL (hidden):
+  [dry run] exchange the code and store the App's ID and private key in the vault item 'GitHub App - EX OpenTofu Deploy'
+  Install the App on every example-org repository:
+  ↗ open https://github.com/apps/<DEPLOY_APP_SLUG>/installations/new
+  • Choose example-org → All repositories → Install.
+  [dry run] record the installation ID in the vault item 'GitHub App - EX OpenTofu Deploy'
 

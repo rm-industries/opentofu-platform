@@ -29,106 +29,11 @@ ITEMS = [
     {"id": "itempass", "title": "OpenTofu - EX - State Encryption"},
 ]
 
-# Answers `item list`, `read`, `environment secret list/create/edit`; logs every call.
-FAKE_OP = r"""#!/usr/bin/env python3
-import json, os, sys
-argv = sys.argv[1:]
-stdin = "" if sys.stdin.isatty() else sys.stdin.read()
-with open(os.environ["FAKE_OP_LOG"], "a") as log:
-    log.write(json.dumps({"argv": argv, "stdin": stdin}) + "\n")
-if argv[:2] == ["item", "list"]:
-    print(os.environ["FAKE_OP_ITEMS"])
-elif argv[0] == "read":
-    ref = [a for a in argv[1:] if a.startswith("op://")][0]
-    sys.stdout.write("secret-of:" + ref.split("/", 3)[3])
-elif argv[:3] == ["environment", "secret", "list"]:
-    print(json.dumps([{"name": "GITHUB_APP_ID", "concealed": True}]))
-else:
-    print("secret echoed back by op")
-"""
-
-
 def run_helper(*args, env=None):
     return subprocess.run(
         [sys.executable, str(HELPER), *args],
         capture_output=True, text=True, stdin=subprocess.DEVNULL, env={**os.environ, "BOOTSTRAP_MANIFEST": MANIFEST, **(env or {})},
     )
-
-
-class EnvironmentSyncTest(unittest.TestCase):
-    def sync(self, role):
-        directory = tempfile.mkdtemp()
-        self.addCleanup(lambda: subprocess.run(["rm", "-rf", directory]))
-        Path(directory, "op").write_text(FAKE_OP)
-        Path(directory, "op").chmod(0o755)
-        log = Path(directory, "op.log")
-        log.touch()
-        result = run_helper(
-            "env-sync", role, "--vault-id", "vaultid", "--environment-id", "envid",
-            env={
-                "PATH": f"{directory}:{os.environ['PATH']}",
-                "FAKE_OP_LOG": str(log),
-                "FAKE_OP_ITEMS": json.dumps(ITEMS),
-            },
-        )
-        calls = [json.loads(line) for line in log.read_text().splitlines()]
-        return result, calls
-
-    def written(self, calls):
-        values = {}
-        for call in calls:
-            argv = call["argv"]
-            if argv[:2] == ["environment", "secret"] and argv[2] in ("create", "edit"):
-                self.assertIn("-", argv)
-                self.assertEqual(argv[argv.index("--environment") + 1], "envid")
-                body = json.loads(call["stdin"])
-                self.assertIs(body["concealed"], True)
-                values[argv[3]] = (argv[2], body["value"])
-        return values
-
-    def test_plan_environment_gets_only_read_credentials(self):
-        result, calls = self.sync("plan")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        written = self.written(calls)
-        self.assertEqual(set(written), VARIABLES)
-        self.assertEqual(written["CLOUDFLARE_API_TOKEN"][1], "secret-of:itemcfread/credential")
-        self.assertEqual(written["GITHUB_APP_PRIVATE_KEY_PEM"][1], "secret-of:itemplan/private_key")
-        self.assertEqual(written["GITHUB_APP_ID"], ("edit", "secret-of:itemplan/app_id"))
-        self.assertEqual(written["TOFU_STATE_PASSPHRASE"][1], "secret-of:itempass/password")
-        reads = " ".join(" ".join(call["argv"]) for call in calls if call["argv"][0] == "read")
-        self.assertNotIn("itemcfwrite", reads)
-        self.assertNotIn("itemdeploy", reads)
-        self.assertNotIn("secret-of", result.stdout + result.stderr)
-        for call in calls:
-            self.assertNotIn("secret-of", " ".join(call["argv"]))
-
-    def test_deploy_environment_gets_write_credentials_and_shared_state_values(self):
-        result, calls = self.sync("deploy")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        written = self.written(calls)
-        self.assertEqual(set(written), VARIABLES)
-        self.assertEqual(written["CLOUDFLARE_API_TOKEN"][1], "secret-of:itemcfwrite/credential")
-        self.assertEqual(written["GITHUB_APP_INSTALLATION_ID"][1], "secret-of:itemdeploy/installation_id")
-        self.assertEqual(written["R2_STATE_SECRET_ACCESS_KEY"][1], "secret-of:itemr2/secret access key")
-
-    def test_missing_vault_item_fails_before_writing(self):
-        directory = tempfile.mkdtemp()
-        self.addCleanup(lambda: subprocess.run(["rm", "-rf", directory]))
-        Path(directory, "op").write_text(FAKE_OP)
-        Path(directory, "op").chmod(0o755)
-        log = Path(directory, "op.log")
-        log.touch()
-        result = run_helper(
-            "env-sync", "plan", "--vault-id", "vaultid", "--environment-id", "envid",
-            env={
-                "PATH": f"{directory}:{os.environ['PATH']}",
-                "FAKE_OP_LOG": str(log),
-                "FAKE_OP_ITEMS": json.dumps(ITEMS[:2]),
-            },
-        )
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("GitHub App - EX OpenTofu Plan", result.stderr)
-        self.assertNotIn('"environment", "secret", "create"', log.read_text())
 
 
 KEY_LABEL = "RSA " + "PRIVATE KEY"
@@ -220,7 +125,7 @@ elif argv[:2] == ["run", "--environment"]:
     env = {**os.environ, **json.loads(os.environ["FAKE_OP_INJECT"])}
     os.execvpe(argv[4], argv[4:], env)
 elif argv[:2] == ["vault", "list"]:
-    print("[]")
+    print(os.environ.get("FAKE_OP_VAULTS", "[]"))
 """
 
 SERVICE_ACCOUNT_ITEMS = ITEMS + [
@@ -230,7 +135,7 @@ SERVICE_ACCOUNT_ITEMS = ITEMS + [
 
 
 class VerifyEnvironmentTest(unittest.TestCase):
-    def verify(self, **injected):
+    def verify(self, vaults=(), **injected):
         directory = tempfile.mkdtemp()
         self.addCleanup(lambda: subprocess.run(["rm", "-rf", directory]))
         Path(directory, "op").write_text(FAKE_RUN_OP)
@@ -243,12 +148,24 @@ class VerifyEnvironmentTest(unittest.TestCase):
              "--environment-id", "planenv", "--other-environment-id", "deployenv", "--app-id", "111"],
             capture_output=True, text=True, stdin=subprocess.DEVNULL,
             env={**base, "PATH": f"{directory}:{os.environ['PATH']}",
-                 "FAKE_OP_ITEMS": json.dumps(SERVICE_ACCOUNT_ITEMS), "FAKE_OP_INJECT": json.dumps(environment)},
+                 "FAKE_OP_ITEMS": json.dumps(SERVICE_ACCOUNT_ITEMS), "FAKE_OP_INJECT": json.dumps(environment),
+                 "FAKE_OP_VAULTS": json.dumps([{"id": vault} for vault in vaults])},
         )
 
     def test_accepts_a_plan_environment_without_deploy_credentials(self):
         result = self.verify()
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_accepts_read_access_to_the_client_vault(self):
+        # The service accounts are created with read access to the client's vault.
+        result = self.verify(vaults=["vaultid"])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("vault access: the client vault only", result.stdout)
+
+    def test_rejects_access_to_any_other_vault(self):
+        result = self.verify(vaults=["vaultid", "othervault"])
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("othervault", result.stderr)
 
     def test_rejects_any_deploy_write_credential(self):
         for field in ("itemcfwrite/credential", "itemdeploy/private_key", "itemdeploy/app_id"):
