@@ -1,0 +1,25 @@
+# Example Org infrastructure
+
+OpenTofu stacks for Example Org: the `example.com` zone and the `example-org` GitHub organization, with the website's hosting.
+
+Everything general lives in the [OpenTofu platform](https://github.com/rm-industries/opentofu-platform#readme): how the workflows plan, preview and apply, the policy and its opt-ins, the credential profiles, local plans and upgrading. This README covers only this repository's stacks and decisions.
+
+## Stacks
+
+| Stack ID | Root | Credential profile | Manages |
+| --- | --- | --- | --- |
+| `example-zone` | `stacks/cloudflare/zone/example.com` | `cloudflare-zone` | The zone's DNSSEC and TLS settings, and the records that refuse email. |
+| `github-repositories` | `stacks/github/repositories` | `github-repositories` | This repository's settings. |
+| `github-organization` | `stacks/github/organization` | `github-repositories` | The organization's settings and new-repository defaults. |
+| `example-website` | `stacks/website/example.com` | `website-hosting` | The Cloudflare Pages project `example-site`, its `www` and apex records, the apex redirect, and the deploy token in `example-org.github.io`'s `production` environment. |
+
+## Decisions
+
+- **Public repository.** Resource IDs, such as the zone, account and App installation IDs, are public by design. Secrets and state never are: credentials load from 1Password at run time, and state is encrypted in the `example-org-opentofu-state` bucket.
+- **Pull requests from forks** are never previewed or planned. The preview workflow comments on them to say so.
+- **Email:** `example.com` sends and receives no email. The zone publishes a null MX record, SPF `-all` and DMARC `p=reject`, so nobody can send mail as the domain.
+- **Website:** `www.example.com` is canonical and the bare domain redirects to it. The site deploys from `example-org.github.io` to the Cloudflare Pages project `example-site`, with a Pages Write token OpenTofu creates and writes straight into that repository's `production` environment. Rotate the token in a reviewed PR with the delete opt-in.
+
+## Upgrading the platform
+
+The four callers in `.github/workflows` pin one platform release tag. Dependabot opens a PR that bumps it in all four; follow the platform README's upgrade checklist before merging.

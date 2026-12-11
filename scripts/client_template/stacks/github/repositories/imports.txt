@@ -1,0 +1,2 @@
+# Address, then the provider import ID. Repositories import by name.
+github_repository.infrastructure {{infrastructure_repository}}

@@ -1,0 +1,24 @@
+# Merge approval expects this caller at .github/workflows/opentofu-preview.yml.
+name: OpenTofu PR preview
+
+on:
+  # `edited` re-previews a PR whose base changed, for example one retargeted to main after its stacked base merged.
+  # The preview ignores an edit to only the title or body: no gate reads them.
+  pull_request_target:
+    branches: [main]
+    types: [opened, reopened, synchronize, edited]
+  push:
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  preview:
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+      pull-requests: write
+    uses: rm-industries/opentofu-platform/.github/workflows/opentofu-preview.yml@{{tag}}
+    secrets:
+      OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}

@@ -396,6 +396,12 @@ def repository(resolved):
     return f"{resolved['organization']}/{resolved['infrastructure_repository']}"
 
 
+def website_repository(resolved):
+    """The organization's website repository. GitHub serves `<organization>.github.io` as the organization's own
+    Pages site, so the name is fixed, not a default."""
+    return f"{resolved['organization']}.github.io"
+
+
 def cloudflare_token(resolved, key):
     return resolved["cloudflare_tokens"][key]
 

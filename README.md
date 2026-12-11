@@ -175,7 +175,29 @@ OPENTOFU_CLIENT_ROOT=/path/to/client /path/to/opentofu-platform/scripts/local-pl
 
 ## Sample client
 
-[`examples/client`](examples/client) is a minimal client repository: a registry, the client configuration, an organization stack, a website hosting stack, the four callers and a Dependabot configuration. The **Sample client** check validates its stacks and runs it through the reusable workflows with `tests/workflow_harness.py`. The harness checks each call against the workflow's declared inputs, secrets and permissions, then runs the jobs with a fake `op`, `gh` and `tofu`, so stack selection, the PR preview comment and the policy classification run end to end without credentials.
+[`examples/client`](examples/client) is the [generator](#generating-a-client-repository)'s output for [`examples/client-manifest.json`](examples/client-manifest.json) with the website stack, at the tag in `Harness.DEFAULT_TAG`. `tests/test_client_repository.py` fails if the two differ. The **Sample client** check validates its stacks and runs it through the reusable workflows with `tests/workflow_harness.py`. The harness checks each call against the workflow's declared inputs, secrets and permissions, then runs the jobs with a fake `op`, `gh` and `tofu`, so stack selection, the PR preview comment and the policy classification run end to end without credentials.
+
+## Generating a client repository
+
+`scripts/client_repository.py` writes a new client infrastructure repository from a [client manifest](#client-manifest):
+
+```sh
+python3 scripts/client_repository.py --manifest client.json --tag vX.Y.Z --output ../infrastructure [--website]
+```
+
+It writes the stack registry, `opentofu-client.json`, `.opentofu-version`, a README with only that client's stacks and decisions, AGENTS.md, `.gitignore`, the Dependabot configuration, the four callers pinned at `--tag`, and these stacks, each with its lock file:
+
+- the zone: DNSSEC and TLS settings, plus null MX, SPF `-all` and DMARC `p=reject` when `email_on_domain` is `false`
+- the GitHub repositories stack, which adopts the infrastructure repository itself with `imports.txt`
+- the organization settings, with Dependabot and the dependency graph on for new repositories
+- with `--website`, the website hosting stack
+
+The output directory must not exist or be empty. The files come from the templates in `scripts/client_template/`. To change what every client gets, edit a template and regenerate the sample client:
+
+```sh
+rm -r examples/client
+python3 scripts/client_repository.py --manifest examples/client-manifest.json --tag <Harness.DEFAULT_TAG> --website --output examples/client
+```
 
 ## Client configuration
 
