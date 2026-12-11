@@ -8,6 +8,7 @@ bootstrap wizard, the onboarding skills) reads names through `resolve()`.
     python3 scripts/client_manifest.py check-names PATH     naming-convention violations, every one; exit 1 if any
     python3 scripts/client_manifest.py resolve PATH         the manifest with every default filled in, as JSON
     python3 scripts/client_manifest.py get PATH KEY         one resolved value, such as onepassword.vault
+    python3 scripts/client_manifest.py zone-id PATH         the zone ID; exit 1 while the domain isn't bought yet
     python3 scripts/client_manifest.py authorization PATH [--require]
         prints "recorded" or "missing". A missing agreement is a warning (exit 0) unless --require is given,
         when it is refused (exit 1): onboarding phases warn, and handover requires it.
@@ -189,6 +190,11 @@ def _check_authorization(errors, value):
         errors.append("authorization.agreement_link: must be an https:// link")
 
 
+# Optional fields a resolved manifest writes as null while they are unset: the zone until the domain is bought, and
+# the Quicken customer. Null means the same as leaving the field out.
+NULLABLE = ("zone_id", "quicken_customer")
+
+
 def _check_pattern(errors, manifest, key, pattern, description):
     if key in manifest and not (isinstance(manifest[key], str) and pattern.fullmatch(manifest[key])):
         errors.append(f"{key}: must be {description}")
@@ -198,6 +204,7 @@ def validate(manifest):
     """Every schema error in a manifest, as "field: problem" strings. An empty list means it is valid."""
     if not isinstance(manifest, dict):
         return ["the manifest must be a JSON object"]
+    manifest = {key: value for key, value in manifest.items() if not (key in NULLABLE and value is None)}
     errors = []
     for key in sorted(set(manifest) - set(TOP_LEVEL)):
         errors.append(f"{key}: unknown field")
@@ -321,11 +328,13 @@ def _resolve(manifest):
 
 
 def resolve(manifest):
-    """The manifest with every default filled in. Raises ManifestError listing every schema error."""
+    """The manifest with every default filled in. Raises ManifestError listing every schema error.
+
+    A resolved manifest resolves to itself, including before the domain is bought, when its zone_id is null."""
     errors = validate(manifest)
     if errors:
         raise ManifestError("The client manifest is invalid:\n" + "\n".join(f"  - {e}" for e in errors))
-    return _resolve(manifest)
+    return _resolve({key: value for key, value in manifest.items() if not (key in NULLABLE and value is None)})
 
 
 def check_names(resolved):
@@ -414,6 +423,15 @@ def item_category(resolved, key):
     return resolved["onepassword"]["item_categories"][key]
 
 
+def zone_id(resolved):
+    """The domain's Cloudflare zone ID. A manifest has none until the domain is bought, so anything scoped to the
+    zone calls this and stops with a clear error instead of reading null."""
+    if not resolved["zone_id"]:
+        raise ManifestError(f"The manifest has no zone_id for {resolved['domain']} yet: buy the domain, then record "
+                            "its zone ID in the manifest.")
+    return resolved["zone_id"]
+
+
 def get(resolved, key):
     value = resolved
     for part in key.split("."):
@@ -426,7 +444,7 @@ def get(resolved, key):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ("validate", "check-names", "resolve"):
+    for name in ("validate", "check-names", "resolve", "zone-id"):
         commands.add_parser(name).add_argument("path")
     command = commands.add_parser("get")
     command.add_argument("path")
@@ -458,6 +476,8 @@ def main(argv=None):
                 print("The client's written authorization is missing; refusing to continue.", file=sys.stderr)
                 return 1
             print("warning: the client's written authorization is missing.", file=sys.stderr)
+        elif args.command == "zone-id":
+            print(zone_id(resolved))
         elif args.command == "get":
             value = get(resolved, args.key)
             print(value if isinstance(value, str) else json.dumps(value, ensure_ascii=False))

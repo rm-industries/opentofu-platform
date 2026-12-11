@@ -2,7 +2,7 @@
   example-org infrastructure bootstrap: dry run
   Nothing is created, changed or stored. Values found while running show as <NAME>.
 
-▸ Stage 1/6 · R2 state bucket and token
+▸ Stage 1/5 · R2 state bucket and token
   [dry run] use the 1Password vault 'Example Client' (its ID from BOOTSTRAP_VAULT_ID)
   Find the Cloudflare account ID: it's the 32-character hex string in the
   dashboard URL after you pick the example-org account, also shown under Account home → ⋯ → Copy account ID.

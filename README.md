@@ -230,6 +230,7 @@ python3 scripts/client_manifest.py validate client.json        # every schema er
 python3 scripts/client_manifest.py check-names client.json     # every naming-convention violation; exit 1 if any
 python3 scripts/client_manifest.py resolve client.json         # the manifest with every default filled in
 python3 scripts/client_manifest.py get client.json onepassword.vault
+python3 scripts/client_manifest.py zone-id client.json         # the zone ID; exit 1 until the domain is bought
 python3 scripts/client_manifest.py authorization client.json [--require]
 ```
 
@@ -252,7 +253,7 @@ A minimal manifest holds only the required fields. Every other name is derived f
 | `display_name` | yes | | Non-empty. Used in human-facing names. |
 | `organization` | yes | | The GitHub organization. |
 | `domain` | yes | | Lower case, such as `example.com`. |
-| `zone_id` | no | none until known | 32 hex characters. |
+| `zone_id` | no | none until the domain is bought | 32 hex characters, or `null`: a resolved manifest holds `null` until then and still loads. Anything scoped to the zone stops with an error while it's missing. |
 | `email_on_domain` | yes | | `true` or `false`. |
 | `onepassword.vault` | no | the display name | |
 | `onepassword.environments.plan`, `.deploy` | no | `<CODE> CI - Plan`, `<CODE> CI - Deploy` | `<CODE> CI - <Role>`. The two must differ. |
@@ -270,7 +271,7 @@ A minimal manifest holds only the required fields. Every other name is derived f
 | `cloudflare_tokens.state`, `.read`, `.write` | no | `<CODE> OpenTofu state`, `<CODE> OpenTofu read`, `<CODE> OpenTofu write` | The Cloudflare API token names the wizard tells you to use. |
 | `cloudflare_tokens.website` | no | `<organization> website Pages deploy` | The name of the website deploy token OpenTofu creates. |
 | `authorization` | yes | | `"missing"`, or `{approver, date, scope, agreement_link}`: `date` is `YYYY-MM-DD` and `agreement_link` is an `https://` link. |
-| `quicken_customer` | no | none | Non-empty. |
+| `quicken_customer` | no | none | Non-empty, or `null`. |
 
 Any name can be overridden. Titles that embed another name follow its override: overriding `github_apps.plan` also changes the default `plan-app` item title. The validator reports every error at once, rejects unknown fields, rejects control characters (`\x00`–`\x1f`, `\x7f`) in every text field, and rejects two items with the same title.
 
@@ -282,23 +283,34 @@ Any name can be overridden. Titles that embed another name follow its override: 
 - A service-account token keeps 1Password's own title, `Service Account Auth Token: <service account>`.
 - A GitHub App's credentials are titled `GitHub App - <App name>`.
 - No part of a name or title may hold a dash or look-alike: a hyphen, en or em dash, minus sign (U+2212), non-breaking hyphen, small or fullwidth hyphen-minus, or any other Unicode dash.
-- Each item has its category: Cloudflare credentials and service-account tokens are `API_CREDENTIAL`, the passphrase is `PASSWORD`, and GitHub App items are `SECURE_NOTE`. The wizard creates each item with the category the manifest resolves.
+- Each item has its category: Cloudflare credentials and service-account tokens are `API_CREDENTIAL`, the passphrase is `PASSWORD`, and GitHub App items are `SECURE_NOTE`. Each item is created with the category the manifest resolves.
 
 **The authorization** may be `"missing"`, so technical work can start before the agreement is signed. `authorization` prints `recorded` or `missing`. A missing agreement is a warning by default. With `--require`, it is refused (exit 1). Onboarding phases warn, and handover requires it.
 
 ## Bootstrap
 
-`scripts/bootstrap/wizard.sh` walks an operator through creating a client's state bucket, Cloudflare tokens, GitHub Apps, 1Password items, Environments and service accounts, and GitHub environments. It reads every name from the client manifest and refuses a manifest that fails the schema or the naming check:
+`scripts/bootstrap/wizard.sh` walks an operator through a client's bootstrap in five stages. It reads every name from the client manifest and refuses a manifest that fails the schema or the naming check:
+
+| Stage | What it does |
+| --- | --- |
+| 1. R2 state bucket and token | You create the state bucket and its token in the dashboard; the wizard files the token in the vault. |
+| 2. Cloudflare read and write tokens | You create the tokens; the wizard files them and saves the zone ID. |
+| 3. GitHub Apps | Creates the Plan and Deploy Apps from their manifests, installs them on all repositories and files each App's credentials in the vault. |
+| 4. 1Password Environments check | Creates nothing. Finds the two Environments, checks the vault holds every item, and proves each service account loads its own Environment and nothing else. |
+| 5. GitHub environments | Sets the `tofu-plan` and `tofu-apply` environments' variables and service-account token on the infrastructure repository. |
+
+The wizard doesn't create the vault, the Environments or the service accounts, and doesn't fill the Environments. Before stage 4, the operator's own signed-in `op` steps create, in this order, the vault, the two Environments with their values, and the two service accounts, each with read access to the vault (a service account's access is fixed when it's created). Granting each service account its Environment is done in the 1Password web app. Stages 1 and 2 still file the Cloudflare credentials for an operator who creates them by hand; when another process creates them, skip those stages. OpenTofu itself writes nothing to 1Password.
 
 ```sh
 scripts/bootstrap/wizard.sh --manifest client.json                      # run every stage not yet done
 scripts/bootstrap/wizard.sh --manifest client.json --from 3             # rerun stage 3 and every stage after it
+scripts/bootstrap/wizard.sh --manifest client.json --stage 3            # run stage 3 alone, done or not
 scripts/bootstrap/wizard.sh --manifest client.json --dry-run            # print every stage's steps; run nothing
-scripts/bootstrap/wizard.sh --manifest client.json --dry-run --stage 5  # print one stage's steps
+scripts/bootstrap/wizard.sh --manifest client.json --dry-run --stage 4  # print one stage's steps
 scripts/bootstrap/wizard.sh --status                                    # show which stages are done
 ```
 
-`BOOTSTRAP_MANIFEST` can stand in for `--manifest`. A dry run prints each step with the manifest's names, shows values the wizard finds while running as `<NAME>`, and calls neither `op` nor `gh`. The expected dry-run output for the fixture manifest is in `tests/fixtures/bootstrap-dry-run/`.
+`BOOTSTRAP_MANIFEST` can stand in for `--manifest`. `--stage` and `--from` can't be combined. A dry run prints each step with the manifest's names, shows values the wizard finds while running as `<NAME>`, and calls neither `op` nor `gh`. The expected dry-run output for the fixture manifest is in `tests/fixtures/bootstrap-dry-run/`.
 
 The wizard also reads two identifiers that aren't names:
 
@@ -306,6 +318,8 @@ The wizard also reads two identifiers that aren't names:
 | --- | --- |
 | `BOOTSTRAP_VAULT_ID`, the ID of the manifest's vault | none: required |
 | `BOOTSTRAP_CLOUDFLARE_ACCOUNT_ID` | none: asked for, or saved by stage 1 |
+
+The Apps are created before the infrastructure repository exists, so their manifests send GitHub back to the organization page (`https://github.com/<organization>`, with `?code=…&state=…`), and their inactive webhook points there too. Copy that whole address-bar URL into the wizard.
 
 The App manifests it posts to GitHub grant Issues: read to the Plan App and write to the Deploy App.
 

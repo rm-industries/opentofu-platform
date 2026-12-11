@@ -156,6 +156,7 @@ finish() {
 # OpenTofu client bootstrap. Usage:
 #   scripts/bootstrap/wizard.sh --manifest PATH            run every stage not yet done
 #   scripts/bootstrap/wizard.sh --manifest PATH --from N   rerun stage N and every stage after it
+#   scripts/bootstrap/wizard.sh --manifest PATH --stage N  run stage N alone, done or not
 #   scripts/bootstrap/wizard.sh --manifest PATH --dry-run [--from N | --stage N]
 #                                                          print the steps with the manifest's names; run nothing
 #   scripts/bootstrap/wizard.sh --status                   show which stages are done
@@ -201,7 +202,7 @@ load_manifest() {
   STATE_TOKEN=$(helper name cloudflare_tokens.state)
   READ_TOKEN=$(helper name cloudflare_tokens.read)
   WRITE_TOKEN=$(helper name cloudflare_tokens.write)
-  # The zone ID, once known; used when stage 2 was skipped.
+  # The zone ID, once the domain is bought; empty before. Used when stage 2 was skipped.
   DEFAULT_CLOUDFLARE_ZONE_ID=$(helper name zone_id)
 }
 
@@ -239,8 +240,6 @@ op_environment_name() { helper role "$1" op_environment_name; }
 service_account_name() { helper role "$1" service_account; }
 github_environment() { helper role "$1" github_environment; }
 item_title() { helper item-title "$1"; }
-# op_category ITEM prints the item's category from the manifest in the form `op item create --category` takes.
-op_category() { helper item-category "$1" | tr '[:upper:]_' '[:lower:] '; }
 
 # ask_id KEY "Prompt" asks until the value passes the state file's format check.
 ask_id() {
@@ -406,7 +405,7 @@ create_app() {
   say "A local page posts the App manifest to GitHub (you must be an owner of $ORG)."
   open_url "file://$form"
   step "On GitHub, keep the pre-filled name, $name, and click Create GitHub App."
-  step "GitHub then opens the $REPO page with ?code=…&state=… in the address bar."
+  step "GitHub then opens the $ORG organization page with ?code=…&state=… in the address bar."
   step "Copy the whole address-bar URL. The code works once, within an hour."
   if dry; then
     would "ask: Paste the URL (hidden):"
@@ -420,7 +419,7 @@ create_app() {
   rm -rf "$form_dir"
   local app_id app_slug
   read -r app_id app_slug <<<"$output" || true
-  [[ -n "$app_id" ]] || fail "The App wasn't stored. Delete any half-created App and rerun: --from 3"
+  [[ -n "$app_id" ]] || fail "The App wasn't stored. Delete any half-created App and rerun: --stage 3"
   st_set "${upper}_APP_ID" "$app_id"
   st_set "${upper}_APP_SLUG" "$app_slug"
   printf '  %s✓ stored%s the App ID and private key in the vault\n' "$GREEN" "$RESET"
@@ -434,7 +433,7 @@ create_app() {
 install_app() {
   local role="$1" upper slug app_id installation selection; upper=$(role_upper "$role")
   slug=$(st_get "${upper}_APP_SLUG"); app_id=$(st_get "${upper}_APP_ID")
-  [[ -n "$app_id" && -n "$slug" ]] || fail "No $(role_title "$role") App ID or slug is saved. Rerun: --from 3"
+  [[ -n "$app_id" && -n "$slug" ]] || fail "No $(role_title "$role") App ID or slug is saved. Rerun: --stage 3"
   if dry; then
     say "Install the App on every $ORG repository:"
     open_url "https://github.com/apps/$slug/installations/new"
@@ -474,80 +473,39 @@ stage_3() {
 }
 
 # ── Stage 4 ────────────────────────────────────────────────────────────────
-# The items stage 4 expects in the vault before the Environments are filled.
-VAULT_ITEMS=(r2-state cloudflare-read cloudflare-write plan-app deploy-app passphrase)
+# The wizard creates nothing here. The operator's own `op` steps create the vault, the Environments and the
+# service accounts (each with read access to the vault) and fill the Environments, and each service account is
+# granted its Environment in the 1Password web app. This stage finds the Environments and proves each service
+# account loads its own Environment and nothing else.
+# The items the vault holds once every credential is filed.
+VAULT_ITEMS=(r2-state cloudflare-read cloudflare-write passphrase plan-app deploy-app
+             plan-service-account deploy-service-account)
 
-stage_4() {
-  ensure_vault
-  local vault_id item missing=() passphrase; vault_id=$(st_get VAULT_ID); passphrase=$(item_title passphrase)
-  if dry; then
-    would "generate the state passphrase inside 1Password as '$passphrase', unless it exists"
-    for item in "${VAULT_ITEMS[@]}"; do
-      would "check the vault holds '$(item_title "$item")'"
-    done
-  else
-    if item_exists passphrase; then
-      note "The state passphrase already exists; keeping it."
-    else
-      op item create --category "$(op_category passphrase)" --title "$passphrase" --vault "$vault_id" \
-        --generate-password='letters,digits,64' >/dev/null
-      printf '  %s✓ generated%s the state passphrase inside 1Password\n' "$GREEN" "$RESET"
-    fi
-    for item in "${VAULT_ITEMS[@]}"; do
-      item_exists "$item" || missing+=("$(item_title "$item")")
-    done
-    (( ${#missing[@]} == 0 )) || fail "Missing from the vault: ${missing[*]}. Rerun the earlier stages."
-    for item in plan-app deploy-app; do
-      op read --no-newline "$(ref "$item" installation_id)" >/dev/null 2>&1 \
-        || fail "$(item_title "$item") has no installation ID. Rerun: --from 3"
-    done
-    printf '  %s✓ every canonical item is in the vault%s\n' "$GREEN" "$RESET"
-  fi
-  say "In 1Password, open the vault '$VAULT_NAME' sharing settings and leave access to infrastructure owners only."
-  say "When you rotate the passphrase later, rename the old item to '$passphrase (retired …)'"
-  say "and keep it for as long as any state encrypted with it exists."
-  pause
-}
-
-# ── Stage 5 ────────────────────────────────────────────────────────────────
-ensure_op_environment() {
+find_op_environment() {
   local role="$1" key name environment_id
   key="$(role_upper "$role")_OP_ENVIRONMENT_ID"; name=$(op_environment_name "$role")
-  if dry; then would "create the 1Password Environment '$name' unless it exists"; return 0; fi
-  environment_id=$(st_get "$key")
-  if [[ -z "$environment_id" ]]; then
-    environment_id=$(op environment list --format json | helper pick-id --name "$name")
-  fi
-  if [[ -z "$environment_id" ]]; then
-    note "Environments must be turned on by a 1Password Owner or Administrator (Policies)."
-    confirm "Create the 1Password Environment '$name'?" || fail "Stopping."
-    environment_id=$(op environment create "$name" --format json \
-      | python3 -c 'import json, sys; print(json.load(sys.stdin)["id"])')
-  fi
+  if dry; then would "find the 1Password Environment '$name' and save its ID"; return 0; fi
+  environment_id=$(op environment list --format json | helper pick-id --name "$name")
+  [[ -n "$environment_id" ]] \
+    || fail "There is no single 1Password Environment named '$name'. Create it, and its service account, first."
   st_set "$key" "$environment_id"
 }
 
-create_service_account() {
-  local role="$1" environment account
-  environment=$(op_environment_name "$role"); account=$(service_account_name "$role")
-  item_exists "$role-service-account" && { note "The $account service account token is already in the vault."; return 0; }
-  say "The 1Password CLI can't grant a service account access to an Environment, so use the web wizard:"
-  open_url "https://start.1password.com/"
-  step "1Password.com → Developer → Directory → Infrastructure Secrets Management: Other → Create a Service Account."
-  step "Name: $account. Can create vaults: off. Vault access: none."
-  step "Environments: select only '$environment' (this can't be changed later; access is read-only)."
-  step "Create Account, then copy the token. Skip 'Save in 1Password': the wizard files it."
-  store_secret_item "$role-service-account" "Paste the $account service account token (hidden):"
-}
-
-sync_op_environment() {
-  local role="$1"
+check_vault_items() {
+  local item missing=()
   if dry; then
-    would "copy the $(role_title "$role") values from the vault into the Environment '$(op_environment_name "$role")'"
+    for item in "${VAULT_ITEMS[@]}"; do would "check the vault holds '$(item_title "$item")'"; done
     return 0
   fi
-  vault_helper env-sync "$role" \
-    --environment-id "$(st_get "$(role_upper "$role")_OP_ENVIRONMENT_ID")"
+  for item in "${VAULT_ITEMS[@]}"; do
+    item_exists "$item" || missing+=("$(item_title "$item")")
+  done
+  (( ${#missing[@]} == 0 )) || fail "Missing from the vault: ${missing[*]}. File them first."
+  for item in plan-app deploy-app; do
+    op read --no-newline "$(ref "$item" installation_id)" >/dev/null 2>&1 \
+      || fail "$(item_title "$item") has no installation ID. Rerun: --stage 3"
+  done
+  printf '  %s✓ every canonical item is in the vault%s\n' "$GREEN" "$RESET"
 }
 
 verify_op_environment() {
@@ -564,22 +522,21 @@ verify_op_environment() {
     --app-id "$(st_get "${upper}_APP_ID")"
 }
 
-stage_5() {
+stage_4() {
   ensure_vault
   local role
-  for role in plan deploy; do
-    printf '\n%s  %s%s\n' "$BOLD" "$(op_environment_name "$role")" "$RESET"
-    ensure_op_environment "$role"
-    sync_op_environment "$role"
-    create_service_account "$role"
-  done
-  for role in plan deploy; do
-    verify_op_environment "$role"
-  done
+  say "This stage creates nothing in 1Password: it checks the vault, Environments and service accounts."
+  for role in plan deploy; do find_op_environment "$role"; done
+  check_vault_items
+  for role in plan deploy; do verify_op_environment "$role"; done
+  printf '\n'
+  say "In 1Password, open the vault '$VAULT_NAME' sharing settings and leave access to infrastructure owners only."
+  say "When you rotate the passphrase later, rename the old item to '$(item_title passphrase) (retired …)'"
+  say "and keep it for as long as any state encrypted with it exists."
   pause
 }
 
-# ── Stage 6 ────────────────────────────────────────────────────────────────
+# ── Stage 5 ────────────────────────────────────────────────────────────────
 GITHUB_ENVIRONMENT_VARIABLES=(OPENTOFU_CREDENTIAL_SOURCE OP_ENVIRONMENT_ID R2_STATE_ENDPOINT R2_STATE_REGION
                               CLOUDFLARE_ACCOUNT_ID CLOUDFLARE_ZONE_ID)
 
@@ -632,14 +589,14 @@ configure_github_environment() {
   (( ${#missing[@]} == 0 )) || fail "$environment is missing: ${missing[*]}"
 }
 
-# ensure_derived_ids fills the non-secret IDs stage 6 needs when earlier stages were skipped.
+# ensure_derived_ids fills the non-secret IDs stage 5 needs when earlier stages were skipped.
 ensure_derived_ids() {
   dry && return 0
   local account
   [[ -n "$(st_get CLOUDFLARE_ACCOUNT_ID)" || -n "$DEFAULT_CLOUDFLARE_ACCOUNT_ID" ]] \
     || fail "Run stage 1 or set BOOTSTRAP_CLOUDFLARE_ACCOUNT_ID."
   [[ -n "$(st_get CLOUDFLARE_ZONE_ID)" || -n "$DEFAULT_CLOUDFLARE_ZONE_ID" ]] \
-    || fail "Run stage 2 or set zone_id in the client manifest."
+    || fail "No zone ID for $ZONE yet: once the domain is bought, set zone_id in the client manifest or run stage 2."
   [[ -n "$(st_get CLOUDFLARE_ACCOUNT_ID)" ]] || st_set CLOUDFLARE_ACCOUNT_ID "$DEFAULT_CLOUDFLARE_ACCOUNT_ID"
   account=$(st_get CLOUDFLARE_ACCOUNT_ID)
   [[ -n "$(st_get R2_STATE_ENDPOINT)" ]] || st_set R2_STATE_ENDPOINT "https://$account.r2.cloudflarestorage.com"
@@ -647,7 +604,7 @@ ensure_derived_ids() {
   [[ -n "$(st_get CLOUDFLARE_ZONE_ID)" ]] || st_set CLOUDFLARE_ZONE_ID "$DEFAULT_CLOUDFLARE_ZONE_ID"
 }
 
-stage_6() {
+stage_5() {
   ensure_derived_ids
   say "This creates or updates the $(github_environment plan) and $(github_environment deploy) environments on $REPO."
   confirm "Continue?" || fail "Stopping."
@@ -679,8 +636,8 @@ while (( $# )); do
     *) usage >&2; return 2 ;;
   esac
 done
-# --stage is for a dry run; a live run resumes or reruns from a stage, so later stages see its changes.
-if [[ -n "$only" && ( -z "$DRY_RUN" || -n "$start" ) ]]; then usage >&2; return 2; fi
+# --stage runs one stage, --from that stage and every later one: not both.
+if [[ -n "$only" && -n "$start" ]]; then usage >&2; return 2; fi
 while IFS= read -r name; do stage_names+=("$name"); done < <(helper stages)
 TOTAL_STAGES=$(( ${#stage_names[@]} - 1 ))
 if [[ -n "$status" ]]; then helper state --file "$STATE_FILE" status; return 0; fi
@@ -702,13 +659,19 @@ if dry; then
   return 0
 fi
 
-stage_list=$(helper state --file "$STATE_FILE" plan ${start:+--from "$start"}) || return 2
-if [[ -z "$stage_list" ]]; then
-  say "Every stage is done. Rerun one with --from N."; return 0
+if [[ -n "$only" ]]; then
+  # One stage, run whether or not it's done; it's marked done as usual.
+  helper state --file "$STATE_FILE" plan --from "$only" >/dev/null || return 2
+  stage_list=$only
+  preflight
+else
+  stage_list=$(helper state --file "$STATE_FILE" plan ${start:+--from "$start"}) || return 2
+  if [[ -z "$stage_list" ]]; then
+    say "Every stage is done. Rerun one with --stage N, or it and every later one with --from N."; return 0
+  fi
+  preflight
+  banner "$ORG infrastructure bootstrap"
 fi
-
-preflight
-banner "$ORG infrastructure bootstrap"
 for number in $stage_list; do
   _STAGE_INDEX=$((number - 1))
   stage "${stage_names[$number]}"
@@ -717,7 +680,7 @@ for number in $stage_list; do
 done
 
 finish
-say "Next: import the infrastructure repository locally and confirm a zero-change plan (see README)."
+[[ -n "$only" ]] || say "Next: import the infrastructure repository locally and confirm a zero-change plan (see README)."
 }
 
 # Sourcing the file (as the tests do) defines the functions without running the wizard.

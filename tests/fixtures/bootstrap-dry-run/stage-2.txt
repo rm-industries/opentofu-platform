@@ -2,7 +2,7 @@
   example-org infrastructure bootstrap: dry run
   Nothing is created, changed or stored. Values found while running show as <NAME>.
 
-▸ Stage 2/6 · Cloudflare read and write tokens
+▸ Stage 2/5 · Cloudflare read and write tokens
   [dry run] use the 1Password vault 'Example Client' (its ID from BOOTSTRAP_VAULT_ID)
   Create the read token (planning only):
   ↗ open https://dash.cloudflare.com/<CLOUDFLARE_ACCOUNT_ID>/api-tokens

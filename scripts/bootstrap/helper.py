@@ -154,14 +154,16 @@ def app_permissions(role):
 def app_manifest(role):
     if role not in ROLES:
         raise HelperError(f"Unknown role: {role}")
-    url = repository_url()
+    # GitHub returns to the redirect URL with the manifest code. The Apps are created before the infrastructure
+    # repository exists, so it and the (inactive) hook point at the organization page instead.
+    organization_url = f"https://github.com/{organization()}"
     return {
         "name": ROLES[role].app_name,
-        "url": url,
+        "url": repository_url(),
         "description": f"OpenTofu {role} identity for {organization()}.",
         "public": False,
-        "hook_attributes": {"url": url, "active": False},
-        "redirect_url": url,
+        "hook_attributes": {"url": organization_url, "active": False},
+        "redirect_url": organization_url,
         "default_events": [],
         "default_permissions": app_permissions(role),
     }
@@ -292,8 +294,7 @@ STAGES = (
     "R2 state bucket and token",
     "Cloudflare read and write tokens",
     "GitHub Apps",
-    "1Password vault",
-    "1Password Environments and service accounts",
+    "1Password Environments check",
     "GitHub environments",
 )
 
@@ -468,26 +469,6 @@ def store_item(key, vault_id, values):
     op_create_item(vault_id, item, values)
 
 
-def env_sync(role, vault_id, environment_id):
-    ids = item_ids(vault_id)
-    mapping = environment_mapping(role)
-    # Resolve every item before writing anything.
-    references = {name: (find_item(vault_id, key, ids), field) for name, (key, field) in mapping.items()}
-    listing = json.loads(
-        run_op(["environment", "secret", "list", environment_id, "--format", "json"], capture=True) or "[]"
-    )
-    existing = {entry.get("name") for entry in listing}
-    for name, (item_id, field) in sorted(references.items()):
-        value = op_read(vault_id, item_id, field)
-        verb = "edit" if name in existing else "create"
-        run_op(
-            ["environment", "secret", verb, name, "-", "--environment", environment_id],
-            stdin=json.dumps({"value": value, "concealed": True}),
-            secrets=[value],
-        )
-        print(f"  {name}: {'updated' if verb == 'edit' else 'added'}")
-
-
 def sha256(value):
     return hashlib.sha256(value.encode()).hexdigest()
 
@@ -545,9 +526,13 @@ def verify_environment(role, vault_id, environment_id, other_environment_id, app
         ["op", "vault", "list", "--format", "json"],
         stdin=subprocess.DEVNULL, capture_output=True, text=True, env=env,
     )
-    if vaults.returncode == 0 and json.loads(vaults.stdout or "[]"):
-        raise HelperError("The service account can read vaults; it must only read its Environment.")
-    print("  no vault access: confirmed")
+    # Each service account reads the client's vault and no other.
+    others = sorted({vault.get("id") for vault in json.loads(vaults.stdout or "[]")} - {vault_id}) \
+        if vaults.returncode == 0 else []
+    if others:
+        raise HelperError(f"The service account can read other vaults ({', '.join(others)}); "
+                          "it must read only the client vault.")
+    print("  vault access: the client vault only")
     other = subprocess.run(
         ["op", "run", "--environment", other_environment_id, "--", "true"],
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env,
@@ -726,12 +711,6 @@ def main(argv=None):
                   "Store NUL-separated stdin values as a vault item.")
     command.add_argument("key", choices=sorted(key for key, fields in ITEM_FIELDS.items() if fields))
     command.add_argument("--vault-id", required=True)
-
-    command = add("env-sync", lambda a: env_sync(a.role, a.vault_id, a.environment_id),
-                  "Copy a role's values from the vault into its Environment.")
-    command.add_argument("role", choices=sorted(ROLES))
-    command.add_argument("--vault-id", required=True)
-    command.add_argument("--environment-id", required=True)
 
     command = add("check-env", lambda a: check_env(a.role, a.app_id, set(a.forbid_sha256)),
                   "Inside `op run`: check the loaded role values.")

@@ -94,7 +94,12 @@ class BootstrapHelperClientTest(unittest.TestCase):
         manifest = write_manifest(self, {**OTHER_CLIENT, "infrastructure_repository": "platform-config"})
         app = json.loads(helper_output("manifest", "plan", manifest=manifest))
         self.assertEqual(app["url"], "https://github.com/other-org/platform-config")
-        self.assertEqual(app["redirect_url"], "https://github.com/other-org/platform-config")
+
+    def test_the_app_returns_to_the_organization_page_which_exists_before_the_repository(self):
+        for role in ("plan", "deploy"):
+            app = json.loads(helper_output("manifest", role, manifest=self.manifest))
+            self.assertEqual(app["redirect_url"], "https://github.com/other-org")
+            self.assertEqual(app["hook_attributes"], {"url": "https://github.com/other-org", "active": False})
 
     def test_name_prints_a_resolved_manifest_value(self):
         self.assertEqual(helper_output("name", "state_bucket", manifest=self.manifest), "other-org-opentofu-state\n")
@@ -111,7 +116,7 @@ class BootstrapHelperClientTest(unittest.TestCase):
         self.assertIn("BOOTSTRAP_MANIFEST", result.stderr)
 
     def test_commands_without_names_need_no_manifest(self):
-        self.assertEqual(len(helper_output("stages").splitlines()), 6)
+        self.assertEqual(len(helper_output("stages").splitlines()), 5)
 
     def test_an_unconventional_manifest_is_refused_with_every_problem(self):
         manifest = write_manifest(self, {**OTHER_CLIENT, "onepassword": {"items": {
@@ -228,19 +233,67 @@ class WizardClientTest(unittest.TestCase):
         self.assertIn("BOOTSTRAP_VAULT_ID", result.stdout + result.stderr)
 
 
-class WizardPassphraseTest(unittest.TestCase):
-    def test_the_passphrase_is_generated_with_the_manifests_category(self):
+# A signed-in op that knows both Environments and every canonical item, and logs every call.
+STAGE_4_OP = r"""#!/bin/sh
+echo "$*" >> "$OP_CALLS"
+case "$1 $2" in
+  "environment list") echo '[{"id": "planenvironmentidaaaaaaaaa", "name": "ZZ CI - Plan"},
+                             {"id": "deployenvironmentidaaaaaaa", "name": "ZZ CI - Deploy"}]' ;;
+  "item list") echo '[{"id": "i1", "title": "Cloudflare - ZZ - OpenTofu State"},
+                      {"id": "i2", "title": "Cloudflare - ZZ - OpenTofu Plan"},
+                      {"id": "i3", "title": "Cloudflare - ZZ - OpenTofu Deploy"},
+                      {"id": "i4", "title": "OpenTofu - ZZ - State Encryption"},
+                      {"id": "i5", "title": "GitHub App - ZZ OpenTofu Plan"},
+                      {"id": "i6", "title": "GitHub App - ZZ OpenTofu Deploy"},
+                      {"id": "i7", "title": "Service Account Auth Token: ZZ OpenTofu Plan"},
+                      {"id": "i8", "title": "Service Account Auth Token: ZZ OpenTofu Deploy"}]' ;;
+  "read --no-newline") printf 77 ;;
+esac
+"""
+
+
+class WizardEnvironmentsStageTest(unittest.TestCase):
+    """Stage 4 checks what the operator's own op steps created; it creates nothing in 1Password."""
+
+    def run_stage_4(self, op_script):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        op = Path(directory.name, "op")
+        op.write_text(op_script)
+        op.chmod(0o700)
+        state = Path(directory.name, "state")
+        state.write_text("VAULT_ID='abcdefghijklmnopqrstuvwxyz'\n")
+        calls = Path(directory.name, "calls")
+        calls.touch()
         manifest = write_manifest(self, OTHER_CLIENT)
-        script = (f'source "{WIZARD}"; load_manifest; ensure_vault() {{ :; }}; st_get() {{ printf vault123; }}; '
-                  'item_exists() { [[ $1 != passphrase || -n "${created:-}" ]]; }; ref() { :; }; pause() { :; }; '
-                  'op() { if [[ "$1 $2" == "item create" ]]; then created=1; printf "%s\\n" "$@" >&2; fi; }; '
-                  'stage_4')
-        result = run_bash(script, manifest)
+        script = (f'source "{WIZARD}"; load_manifest; ensure_vault() {{ :; }}; pause() {{ :; }}; '
+                  'verify_op_environment() { echo "verified $1"; }; stage_4')
+        result = run_bash(script, manifest, PATH=f"{directory.name}:{os.environ['PATH']}", OP_CALLS=str(calls),
+                          WIZARD_STATE_FILE=str(state))
+        return result, state.read_text(), calls.read_text().splitlines()
+
+    def test_stage_4_finds_the_environments_and_creates_nothing(self):
+        result, state, calls = self.run_stage_4(STAGE_4_OP)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        arguments = result.stderr.splitlines()
-        self.assertIn("--category", arguments)
-        self.assertEqual(arguments[arguments.index("--category") + 1], "password")
-        self.assertIn("OpenTofu - ZZ - State Encryption", arguments)
+        self.assertIn("PLAN_OP_ENVIRONMENT_ID='planenvironmentidaaaaaaaaa'", state)
+        self.assertIn("DEPLOY_OP_ENVIRONMENT_ID='deployenvironmentidaaaaaaa'", state)
+        self.assertIn("verified plan", result.stdout)
+        self.assertIn("verified deploy", result.stdout)
+        for call in calls:
+            self.assertNotRegex(call, r"\b(create|edit|delete)\b")
+
+    def test_stage_4_stops_when_an_environment_is_missing(self):
+        result, state, calls = self.run_stage_4(STAGE_4_OP.replace('"name": "ZZ CI - Deploy"', '"name": "other"'))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("'ZZ CI - Deploy'", result.stdout + result.stderr)
+        self.assertNotIn("verified", result.stdout)
+
+    def test_stage_4_stops_when_a_service_account_token_is_missing(self):
+        op_script = STAGE_4_OP.replace(',\n                      {"id": "i8", "title": "Service Account Auth Token: ZZ OpenTofu Deploy"}', '')
+        self.assertNotEqual(op_script, STAGE_4_OP)
+        result, state, calls = self.run_stage_4(op_script)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Service Account Auth Token: ZZ OpenTofu Deploy", result.stdout + result.stderr)
 
 
 class NoHardCodedNamesTest(unittest.TestCase):

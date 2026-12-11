@@ -2,7 +2,7 @@
   example-org infrastructure bootstrap: dry run
   Nothing is created, changed or stored. Values found while running show as <NAME>.
 
-▸ Stage 3/6 · GitHub Apps
+▸ Stage 3/5 · GitHub Apps
   [dry run] use the 1Password vault 'Example Client' (its ID from BOOTSTRAP_VAULT_ID)
 
   EX OpenTofu Plan
@@ -10,7 +10,7 @@
   A local page posts the App manifest to GitHub (you must be an owner of example-org).
   ↗ open file://<temporary directory>/plan-app.html
   • On GitHub, keep the pre-filled name, EX OpenTofu Plan, and click Create GitHub App.
-  • GitHub then opens the example-org/infrastructure page with ?code=…&state=… in the address bar.
+  • GitHub then opens the example-org organization page with ?code=…&state=… in the address bar.
   • Copy the whole address-bar URL. The code works once, within an hour.
   [dry run] ask: Paste the URL (hidden):
   [dry run] exchange the code and store the App's ID and private key in the vault item 'GitHub App - EX OpenTofu Plan'
@@ -24,7 +24,7 @@
   A local page posts the App manifest to GitHub (you must be an owner of example-org).
   ↗ open file://<temporary directory>/deploy-app.html
   • On GitHub, keep the pre-filled name, EX OpenTofu Deploy, and click Create GitHub App.
-  • GitHub then opens the example-org/infrastructure page with ?code=…&state=… in the address bar.
+  • GitHub then opens the example-org organization page with ?code=…&state=… in the address bar.
   • Copy the whole address-bar URL. The code works once, within an hour.
   [dry run] ask: Paste the URL (hidden):
   [dry run] exchange the code and store the App's ID and private key in the vault item 'GitHub App - EX OpenTofu Deploy'
