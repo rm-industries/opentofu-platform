@@ -4,8 +4,8 @@
 
 The repository calls the platform's reusable workflows at TAG, a release tag such as v0.5.0 or a commit SHA. It holds
 the stack registry, the client configuration, a README and AGENTS.md, `.gitignore`, `.editorconfig`, a Dependabot
-configuration that bumps the platform tag, the four caller workflows, a credential-free PR validation workflow, and
-the zone, GitHub repositories and organization stacks.
+configuration that bumps the platform tag, the four caller workflows, a credential-free PR validation workflow with
+its Stack guards check (`tests/test_stack_guards.py`), and the zone, GitHub repositories and organization stacks.
 `--website` adds the website hosting stack. DIR must not exist yet, or be empty.
 
 Every name comes from the manifest, through `client_manifest.resolve()`. The files are the templates in
@@ -42,7 +42,7 @@ STACKS = (
      "The organization's settings and new-repository defaults."),
     ("{{domain_label}}-website", WEBSITE_ROOT, "website-hosting-{{domain_id}}", "website-hosting",
      "The Cloudflare Pages project `{{pages_project}}`, its `www` and apex records, the apex redirect, and the "
-     "deploy token in `{{website_repository}}`'s `production` environment."),
+     "sealed deploy token secret in `{{website_repository}}`'s `production` environment."),
 )
 EMAIL_RECORDS = f"{ZONE_ROOT}/email.tf"
 
@@ -71,8 +71,8 @@ def _values(resolved, tag, website):
         "domain_id": domain.replace(".", "-"),
         "state_bucket": resolved["state_bucket"],
         "pages_project": resolved["pages_project"],
-        "website_token": client_manifest.cloudflare_token(resolved, "website"),
         "website_repository": client_manifest.website_repository(resolved),
+        "website_full_name": f"{resolved['organization']}/{client_manifest.website_repository(resolved)}",
         "infrastructure_repository": resolved["infrastructure_repository"],
         "zone_email": "" if resolved["email_on_domain"] else ", and the records that refuse email",
         "website_summary": ", with the website's hosting" if website else "",
@@ -85,8 +85,10 @@ def _values(resolved, tag, website):
     values["website_decisions"] = render(
         "- **Website:** `www.{{domain}}` is canonical and the bare domain redirects to it. The site deploys from "
         "`{{website_repository}}` to the Cloudflare Pages project `{{pages_project}}`, with a Pages Write token "
-        "OpenTofu creates and writes straight into that repository's `production` environment. Rotate the token "
-        "in a reviewed PR with the delete opt-in.\n" if website else "", values)
+        "RM's control plane creates. This repository holds only the token sealed with the `production` "
+        "environment's public key, and the **Stack guards** check refuses a plain value, `ignore_changes` on the "
+        "secret, or a Cloudflare token in this repository. Rotate the token by sealing the new one and replacing "
+        "the ciphertext and its key ID in a reviewed PR.\n" if website else "", values)
     return values
 
 

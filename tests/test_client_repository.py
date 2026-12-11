@@ -112,7 +112,7 @@ class CallersTest(unittest.TestCase):
         validate = load(text)
         self.assertEqual(validate["on"], {"pull_request": None})
         self.assertEqual(validate["permissions"], {"contents": "read"})
-        self.assertEqual(sorted(validate["jobs"]), ["formatting-and-opentofu", "secret-scanning"])
+        self.assertEqual(sorted(validate["jobs"]), ["formatting-and-opentofu", "secret-scanning", "stack-guards"])
         self.assertNotIn("secrets.", text)
         self.assertNotIn("rm-industries/opentofu-platform", text)
         # Every action is pinned by SHA, at the same commit the platform's own validation uses.
@@ -145,7 +145,8 @@ class RepositoryFilesTest(unittest.TestCase):
 
     def test_agents_md_points_to_the_local_plan_the_policy_first_rule_and_the_registry(self):
         agents = generate()["AGENTS.md"]
-        for pointer in ("scripts/local-plan.sh", "Land the policy change first", "opentofu-stacks.json", "stacks/"):
+        for pointer in ("scripts/local-plan.sh", "Land the policy change first", "opentofu-stacks.json", "stacks/",
+                        "tests/test_stack_guards.py"):
             self.assertIn(pointer, agents)
 
     def test_the_client_configuration_names_the_zone_and_the_website_only_with_its_stack(self):
@@ -209,10 +210,98 @@ class StacksTest(unittest.TestCase):
             "github/organization/terraform.tfstate", "website/quuxgarden.net/terraform.tfstate",
         ])
 
+    def test_the_website_stack_creates_no_token_and_seals_the_deploy_secret_from_two_locals(self):
+        files = generate(website=True)
+        root = "stacks/website/quuxgarden.net"
+        stack = "".join(text for path, text in files.items() if path.startswith(f"{root}/") and path.endswith(".tf"))
+        self.assertNotIn(f"{root}/deploy-token.tf", files)
+        self.assertNotIn("cloudflare_account_token", stack)
+        self.assertNotIn("permission_groups", stack)
+        github = files[f"{root}/github.tf"]
+        secret = re.search(r'resource "github_actions_environment_secret" "cloudflare_api_token" \{(.*?)\n\}',
+                           github, re.S)[1]
+        self.assertIn("value_encrypted = local.cloudflare_api_token_ciphertext\n", secret)
+        self.assertIn("key_id          = local.cloudflare_api_token_key_id\n", secret)
+        self.assertNotRegex(secret, r"\n\s*(value|plaintext_value)\s*=")
+        self.assertNotIn("ignore_changes", secret)
+        # A skill fills the secret by replacing this one locals block, which holds only the two placeholders.
+        locals_block = re.findall(r"^locals \{\n(.*?)^\}\n", github, re.M | re.S)
+        self.assertEqual(len(locals_block), 1)
+        self.assertEqual(re.findall(r"^  (\w+) += ", locals_block[0], re.M),
+                         ["cloudflare_api_token_ciphertext", "cloudflare_api_token_key_id"])
+        for command in ("gh secret set CLOUDFLARE_API_TOKEN --no-store --env production --repo "
+                        "quux-garden/quux-garden.github.io",
+                        "gh api repos/quux-garden/quux-garden.github.io/environments/production/secrets/public-key "
+                        "--jq .key_id"):
+            self.assertIn(command, github)
+
     def test_the_organization_stack_names_the_organization_from_the_manifest(self):
         organization = generate()["stacks/github/organization/organization.tf"]
         self.assertIn('owner = "quux-garden"', organization)
         self.assertIn('name          = "Quux Garden Care"', organization)
+
+
+class StackGuardsTest(GeneratedRepository):
+    """The generated Stack guards check: the client repository's own test of what the platform's policy can't see."""
+
+    WEBSITE = "stacks/website/quuxgarden.net"
+    SECRET = re.compile(r'(resource "github_actions_environment_secret" "cloudflare_api_token" \{)(.*?)(\n\})', re.S)
+
+    def guards(self, files):
+        client = self.write(files)
+        return subprocess.run([sys.executable, "-m", "unittest", "discover", "-s", "tests"], cwd=client,
+                              capture_output=True, text=True)
+
+    def assertRefused(self, files):
+        result = self.guards(files)
+        # A failed guard, not an error in the guard itself.
+        self.assertRegex(result.stderr, r"\nFAILED \(failures=\d+\)\n", result.stderr)
+
+    def test_validation_runs_the_guards(self):
+        validate = load(generate()[".github/workflows/validate.yml"])
+        guards = validate["jobs"]["stack-guards"]
+        self.assertEqual(guards["name"], "Stack guards")
+        self.assertIn("python3 -m unittest discover -s tests", [step.get("run") for step in guards["steps"]])
+
+    def test_the_generated_repository_passes_its_guards_with_or_without_the_website(self):
+        for website in (False, True):
+            with self.subTest(website=website):
+                result = self.guards(generate(website=website))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertRegex(result.stderr, r"Ran [1-9]\d* tests?")
+
+    def test_the_guards_refuse_a_deploy_secret_that_isnt_sealed(self):
+        def secret(files, change):
+            github = files[f"{self.WEBSITE}/github.tf"]
+            files[f"{self.WEBSITE}/github.tf"] = self.SECRET.sub(
+                lambda match: match[1] + change(match[2]) + match[3], github)
+            return files
+
+        cases = {
+            "a plain value": lambda body: body.replace(
+                "value_encrypted = local.cloudflare_api_token_ciphertext\n  key_id          = "
+                "local.cloudflare_api_token_key_id\n", 'value = "fixture"\n'),
+            "a plaintext value beside the ciphertext": lambda body: body + '\n  plaintext_value = "fixture"',
+            "ignore_changes": lambda body: body.replace(
+                "  lifecycle {\n", "  lifecycle {\n    ignore_changes = [value_encrypted]\n"),
+        }
+        for name, change in cases.items():
+            with self.subTest(name):
+                self.assertRefused(secret(generate(website=True), change))
+
+    def test_the_guards_refuse_a_cloudflare_token_anywhere_in_the_repository(self):
+        token = 'resource "cloudflare_account_token" "deploy" {\n  account_id = "fixture"\n  name       = "fixture"\n}\n'
+        for website, path in ((True, f"{self.WEBSITE}/deploy-token.tf"),
+                              (False, "stacks/cloudflare/zone/quuxgarden.net/token.tf")):
+            with self.subTest(path):
+                files = generate(website=website)
+                files[path] = token
+                self.assertRefused(files)
+
+    def test_the_guards_refuse_a_hosting_stack_without_the_deploy_secret(self):
+        files = generate(website=True)
+        files[f"{self.WEBSITE}/github.tf"] = self.SECRET.sub("", files[f"{self.WEBSITE}/github.tf"])
+        self.assertRefused(files)
 
 
 class ReadmeTest(unittest.TestCase):
@@ -224,12 +313,12 @@ class ReadmeTest(unittest.TestCase):
                 "integrations/github",
                 "opentofu-stacks.json", "opentofu-client.json", ".github/workflows", "github/workflows"}
     SHARED = {"github-repositories", "github-organization", "cloudflare-zone", "website-hosting", "production",
-              "www", "-all", "p=reject", "stacks/github/repositories", "stacks/github/organization"}
+              "www", "-all", "p=reject", "stacks/github/repositories", "stacks/github/organization", "ignore_changes"}
     # Every capitalized word the README may use that isn't the client's: products, acronyms and headings.
     VOCABULARY = {
         "App", "Cloudflare", "Credential", "DMARC", "DNSSEC", "Decisions", "Dependabot", "Email", "Everything",
         "GitHub", "ID", "IDs", "MX", "Manages", "OpenTofu", "PR", "Pages", "Public", "Pull", "README", "Resource",
-        "Root", "Rotate", "SPF", "Secrets", "Stack", "Stacks", "TLS", "The", "This", "Upgrading", "Website",
+        "RM", "Root", "Rotate", "SPF", "Secrets", "Stack", "Stacks", "TLS", "The", "This", "Upgrading", "Website",
         "Workflows", "Write",
     }
 
@@ -261,6 +350,15 @@ class ReadmeTest(unittest.TestCase):
                     or any(value in name or name in value.split() for value in values),
                     f"{name!r} is neither in the manifest nor shared by every client",
                 )
+
+    def test_the_readme_says_rms_control_plane_creates_the_deploy_token_and_this_repository_holds_it_sealed(self):
+        readme = generate(website=True)["README.md"]
+        decision = re.search(r"^- \*\*Website:\*\* (.*)$", readme, re.M)[1]
+        for text in ("RM's control plane creates", "sealed with the `production` environment's public key",
+                     "**Stack guards**", "reviewed PR"):
+            self.assertIn(text, decision)
+        self.assertNotIn("OpenTofu creates", readme)
+        self.assertNotIn("delete opt-in", readme)
 
     def test_the_readme_says_resource_ids_are_public_and_secrets_and_state_never_are(self):
         readme = generate()["README.md"]

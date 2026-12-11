@@ -28,11 +28,13 @@ PERMISSION_GROUP = "8d28297797f24fb8a0c332fe0866ec89"
 REPOSITORY = "example-org.github.io"
 TOKEN_NAME = "example-org website Pages deploy"
 # Fixture secret values. None of them may ever appear in rendered output.
-OLD_TOKEN = "old-deploy-token-value-fixture"
-NEW_TOKEN = "new-deploy-token-value-fixture"
 ACCOUNT_SECRET = "account-id-secret-value-fixture"
 NEW_ACCOUNT_SECRET = "changed-account-id-secret-value-fixture"
-SECRETS = (OLD_TOKEN, NEW_TOKEN, ACCOUNT_SECRET, NEW_ACCOUNT_SECRET)
+# The deploy token sealed with the production environment's public key, before and after a rotation.
+SEALED = "sealed-deploy-token-fixture"
+RESEALED = "resealed-deploy-token-fixture"
+KEY_ID = "1234567890"
+SECRETS = (ACCOUNT_SECRET, NEW_ACCOUNT_SECRET, SEALED, RESEALED)
 
 # The parts of the pinned provider schemas that decide which unknown values are computed.
 SCHEMAS = {
@@ -105,14 +107,12 @@ SCHEMAS = {
             "remote_updated_at": {"computed": True}, "repository_id": {"computed": True},
             "repository": {"required": True}, "environment": {"required": True}, "secret_name": {"required": True},
             "value": {"optional": True, "sensitive": True}, "plaintext_value": {"optional": True, "sensitive": True},
+            "value_encrypted": {"optional": True, "sensitive": True},
         }}},
     }},
 }
 ENVIRONMENT_REFERENCES = {"references": [
     "github_repository_environment.production.repository", "github_repository_environment.production",
-]}
-TOKEN_REFERENCES = {"references": [
-    "cloudflare_account_token.pages_deploy.value", "cloudflare_account_token.pages_deploy",
 ]}
 PROJECT_REFERENCES = {"references": [
     "cloudflare_pages_project.website.subdomain", "cloudflare_pages_project.website",
@@ -127,7 +127,6 @@ REDIRECT_RULE = {
 }
 CONFIGURATION = {
     "cloudflare_pages_project.website": ["account_id", "name", "production_branch"],
-    "cloudflare_account_token.pages_deploy": ["account_id", "name", "policies"],
     "cloudflare_pages_domain.www": ["account_id", "project_name", "name"],
     "cloudflare_dns_record.apex": ["zone_id", "name", "type", "content", "proxied", "ttl", "comment"],
     "cloudflare_dns_record.www": {"zone_id": {"constant_value": "fixture"}, "name": {"constant_value": f"www.{APEX}"},
@@ -142,7 +141,8 @@ CONFIGURATION = {
     "github_repository_environment.production": ["repository", "environment", "deployment_branch_policy"],
     "github_repository_environment_deployment_policy.main": ["repository", "environment", "branch_pattern"],
     "github_actions_environment_secret.cloudflare_account_id": ["repository", "environment", "secret_name", "value"],
-    "github_actions_environment_secret.cloudflare_api_token": ["repository", "environment", "secret_name", "value"],
+    "github_actions_environment_secret.cloudflare_api_token": ["repository", "environment", "secret_name",
+                                                                "value_encrypted", "key_id"],
 }
 
 
@@ -172,13 +172,15 @@ def token_values(value=None):
     return values
 
 
-def secret_values(name, value=None):
+def secret_values(name, value=None, sealed=None):
     values = {
         "repository": REPOSITORY, "environment": "production", "secret_name": name,
-        "plaintext_value": None, "encrypted_value": None, "value_encrypted": None,
+        "plaintext_value": None, "encrypted_value": None, "value_encrypted": sealed,
     }
     if value is not None:
         values["value"] = value
+    if sealed is not None:
+        values["key_id"] = KEY_ID
     return values
 
 
@@ -188,8 +190,7 @@ SECRET_MASK = {"value": True, "plaintext_value": True, "encrypted_value": True, 
 def hosting_plan(changes):
     configuration = {"root_module": {"resources": [
         {"address": address, "expressions": copy.deepcopy(fields) if isinstance(fields, dict) else {
-            field: TOKEN_REFERENCES if address.endswith("cloudflare_api_token") and field == "value"
-            else ENVIRONMENT_REFERENCES if address.startswith("github_") and field in {"repository", "environment"}
+            field: ENVIRONMENT_REFERENCES if address.startswith("github_") and field in {"repository", "environment"}
             and not address.endswith(".production")
             else {"constant_value": "fixture"}
             for field in fields
@@ -200,13 +201,6 @@ def hosting_plan(changes):
         "format_version": "1.2", "terraform_version": "1.13.11", "errored": False, "complete": True,
         "applyable": True, "configuration": configuration, "_provider_schemas": SCHEMAS,
         "variables": {"cloudflare_account_id": {"value": ACCOUNT}, "cloudflare_zone_id": {"value": ZONE}},
-        "prior_state": {"values": {"root_module": {"resources": [{
-            "address": "data.cloudflare_account_api_token_permission_groups_list.pages_write",
-            "mode": "data", "type": "cloudflare_account_api_token_permission_groups_list",
-            "values": {"account_id": ACCOUNT, "name": "Pages Write", "result": [
-                {"id": PERMISSION_GROUP, "name": "Pages Write", "scopes": ["com.cloudflare.api.account"]},
-            ]},
-        }]}}},
         "resource_changes": changes,
     }
 
@@ -220,12 +214,6 @@ def creation_plan():
              "source": None},
             {"id": True, "subdomain": True, "created_on": True, "domains": True, "build_config": True,
              "deployment_configs": True},
-        ),
-        resource(
-            "cloudflare_account_token.pages_deploy", ["create"], None, token_values(),
-            {"id": True, "value": True, "status": True, "issued_on": True, "modified_on": True,
-             "token_prefix": True, "token_suffix": True},
-            after_sensitive={"value": True},
         ),
         resource(
             "github_repository_environment.production", ["create"], None,
@@ -248,9 +236,8 @@ def creation_plan():
         ),
         resource(
             "github_actions_environment_secret.cloudflare_api_token", ["create"], None,
-            secret_values("CLOUDFLARE_API_TOKEN"),
-            {"value": True, "id": True, "key_id": True, "created_at": True, "updated_at": True,
-             "remote_updated_at": True, "repository_id": True},
+            secret_values("CLOUDFLARE_API_TOKEN", sealed=SEALED),
+            {"id": True, "created_at": True, "updated_at": True, "remote_updated_at": True, "repository_id": True},
             after_sensitive=SECRET_MASK,
         ),
         resource(
@@ -290,20 +277,35 @@ def creation_plan():
     ])
 
 
-def rotation_plan():
-    """Rotating the deploy token replaces it and rewrites the secret from the new token."""
-    return hosting_plan([
-        resource(
-            "cloudflare_account_token.pages_deploy", ["delete", "create"], token_values(OLD_TOKEN), token_values(),
-            {"id": True, "value": True, "status": True, "issued_on": True, "modified_on": True},
-            before_sensitive={"value": True}, after_sensitive={"value": True},
-        ),
-        resource(
-            "github_actions_environment_secret.cloudflare_api_token", ["update"],
-            secret_values("CLOUDFLARE_API_TOKEN", OLD_TOKEN), secret_values("CLOUDFLARE_API_TOKEN"),
-            {"value": True}, before_sensitive=SECRET_MASK, after_sensitive=SECRET_MASK,
-        ),
-    ])
+def reseal_plan():
+    """Rotating the deploy token: RM's control plane creates the new token, and the PR commits it sealed."""
+    return hosting_plan([resource(
+        "github_actions_environment_secret.cloudflare_api_token", ["update"],
+        secret_values("CLOUDFLARE_API_TOKEN", sealed=SEALED), secret_values("CLOUDFLARE_API_TOKEN", sealed=RESEALED),
+        before_sensitive=SECRET_MASK, after_sensitive=SECRET_MASK,
+    )])
+
+
+def with_leftover_token(data):
+    """A plan that also creates a deploy token, as only the old hosting template did, with its permission group."""
+    data["resource_changes"].append(resource(
+        "cloudflare_account_token.pages_deploy", ["create"], None, token_values(),
+        {"id": True, "value": True, "status": True, "issued_on": True, "modified_on": True,
+         "token_prefix": True, "token_suffix": True},
+        after_sensitive={"value": True},
+    ))
+    data["configuration"]["root_module"]["resources"].append({
+        "address": "cloudflare_account_token.pages_deploy",
+        "expressions": {field: {"constant_value": "fixture"} for field in ("account_id", "name", "policies")},
+    })
+    data["prior_state"] = {"values": {"root_module": {"resources": [{
+        "address": "data.cloudflare_account_api_token_permission_groups_list.pages_write",
+        "mode": "data", "type": "cloudflare_account_api_token_permission_groups_list",
+        "values": {"account_id": ACCOUNT, "name": "Pages Write", "result": [
+            {"id": PERMISSION_GROUP, "name": "Pages Write", "scopes": ["com.cloudflare.api.account"]},
+        ]},
+    }]}}}
+    return data
 
 
 def secret_change_plan():
@@ -345,8 +347,9 @@ class HostingPreviewTest(unittest.TestCase):
         self.assertIn("| production_branch | — | <code>&quot;main&quot;</code> |", project)
         self.assertIn("| deployment | — | Direct Upload (no Git source) |", project)
 
-    def test_account_token_shows_policy_with_permission_group_name_and_its_value_only_as_sensitive(self):
-        result = self.render(creation_plan())
+    def test_a_deploy_token_still_shows_its_policy_and_its_value_only_as_sensitive(self):
+        # The hosting stack no longer owns a token, so such a plan is blocked, but the preview still shows it.
+        result = self.render(with_leftover_token(creation_plan()))
         self.assertEqual(result.returncode, 0, result.stderr)
         token = self.section(result.stdout, "cloudflare_account_token.pages_deploy")
         self.assertIn(f"| name | — | <code>&quot;{TOKEN_NAME}&quot;</code> |", token)
@@ -372,8 +375,7 @@ class HostingPreviewTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         for address, name, value in (
             ("github_actions_environment_secret.cloudflare_account_id", "CLOUDFLARE&#95;ACCOUNT&#95;ID", "_sensitive_"),
-            ("github_actions_environment_secret.cloudflare_api_token", "CLOUDFLARE&#95;API&#95;TOKEN",
-             "_sensitive (known after apply)_ ← <code>cloudflare&#95;account&#95;token.pages&#95;deploy.value</code>"),
+            ("github_actions_environment_secret.cloudflare_api_token", "CLOUDFLARE&#95;API&#95;TOKEN", "_sensitive_"),
         ):
             with self.subTest(address):
                 secret = self.section(result.stdout, address)
@@ -451,19 +453,14 @@ class HostingPreviewTest(unittest.TestCase):
             result.stdout,
         )
 
-    def test_token_rotation_renders_as_a_replacement_without_any_token_value(self):
-        for purpose in ("preview", "delete-plan"):
-            with self.subTest(purpose):
-                result = self.render(rotation_plan(), purpose)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                token = self.section(result.stdout, "cloudflare_account_token.pages_deploy")
-                self.assertTrue(token.startswith("<code>") and "**Replace**" in result.stdout)
-                self.assertIn("| value | _sensitive_ | _sensitive (known after apply)_ |", token)
-                self.assertIn("Policies: unchanged", token)
-                secret = self.section(result.stdout, "github_actions_environment_secret.cloudflare_api_token")
-                self.assertIn("| value | _sensitive_ | _sensitive (known after apply)_ ← "
-                              "<code>cloudflare&#95;account&#95;token.pages&#95;deploy.value</code> |", secret)
-        self.assertNotEqual(self.render(rotation_plan(), "plan").returncode, 0)
+    def test_resealing_renders_as_an_in_place_update_without_any_value(self):
+        result = self.render(reseal_plan())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("**Update**", result.stdout)
+        self.assertNotIn("**Replace**", result.stdout)
+        secret = self.section(result.stdout, "github_actions_environment_secret.cloudflare_api_token")
+        self.assertIn("| value | _sensitive_ | _sensitive (changed)_ |", secret)
+        self.assertNotIn(KEY_ID, result.stdout)
 
 
 class HostingPolicyTest(unittest.TestCase):
@@ -491,31 +488,18 @@ class HostingPolicyTest(unittest.TestCase):
     def test_the_unknown_value_exceptions_bind_only_their_exact_targets(self):
         from plan_fingerprint import PreviewError
 
+        def change(data, address):
+            return next(item for item in data["resource_changes"] if item["address"] == address)
+
         cases = {}
-        account_secret = creation_plan()
-        secret = account_secret["resource_changes"][4]
-        secret["change"]["after"].pop("value")
-        secret["change"]["after_unknown"]["value"] = True
-        self.configured(account_secret, secret["address"])["expressions"]["value"] = copy.deepcopy(TOKEN_REFERENCES)
-        cases["another secret name"] = account_secret
-        plaintext = creation_plan()
-        secret = plaintext["resource_changes"][5]
-        secret["change"]["after_unknown"]["plaintext_value"] = secret["change"]["after_unknown"].pop("value")
-        secret["change"]["after"].pop("plaintext_value")
-        expressions = self.configured(plaintext, secret["address"])["expressions"]
-        expressions["plaintext_value"] = expressions.pop("value")
-        cases["the plaintext value field"] = plaintext
-        staging = creation_plan()
-        staging["resource_changes"][5]["change"]["after"]["environment"] = "staging"
-        cases["another environment"] = staging
         apex = creation_plan()
-        record = apex["resource_changes"][7]
+        record = change(apex, "cloudflare_dns_record.apex")
         record["change"]["after"].pop("content")
         record["change"]["after_unknown"]["content"] = True
         self.configured(apex, record["address"])["expressions"]["content"] = copy.deepcopy(PROJECT_REFERENCES)
         cases["the apex record"] = apex
         txt = creation_plan()
-        txt["resource_changes"][8]["change"]["after"]["type"] = "TXT"
+        change(txt, "cloudflare_dns_record.www")["change"]["after"]["type"] = "TXT"
         cases["a www TXT record"] = txt
         for name, data in cases.items():
             with self.subTest(name), self.assertRaisesRegex(PreviewError, "unknown material values"):
@@ -532,6 +516,27 @@ class HostingPolicyTest(unittest.TestCase):
             *PROJECT_REFERENCES["references"], "cloudflare_pages_project.second.subdomain",
             "cloudflare_pages_project.second",
         ]}
+        with self.assertRaisesRegex(PreviewError, "unknown material values"):
+            self.fingerprint(data)
+
+    def test_a_secret_value_waiting_for_a_new_token_is_never_bound(self):
+        from plan_fingerprint import PreviewError
+
+        data = creation_plan()
+        data["resource_changes"].append(resource(
+            "cloudflare_account_token.pages_deploy", ["create"], None, token_values(),
+            {"id": True, "value": True}, after_sensitive={"value": True},
+        ))
+        secret = next(item for item in data["resource_changes"]
+                      if item["address"] == "github_actions_environment_secret.cloudflare_api_token")
+        secret["change"]["after"] = secret_values("CLOUDFLARE_API_TOKEN")
+        secret["change"]["after_unknown"]["value"] = True
+        self.configured(data, secret["address"])["expressions"] = {
+            "repository": ENVIRONMENT_REFERENCES, "environment": ENVIRONMENT_REFERENCES,
+            "secret_name": {"constant_value": "CLOUDFLARE_API_TOKEN"}, "value": {"references": [
+                "cloudflare_account_token.pages_deploy.value", "cloudflare_account_token.pages_deploy",
+            ]},
+        }
         with self.assertRaisesRegex(PreviewError, "unknown material values"):
             self.fingerprint(data)
 
@@ -596,70 +601,13 @@ class HostingPolicyTest(unittest.TestCase):
         ruleset["after_unknown"]["rules"][0]["action_parameters"]["from_value"] = {"preserve_query_string": True}
         self.assertEqual(rollout_policy(data, PROFILE), "blocked")
 
-    def test_token_rotation_needs_the_delete_opt_in(self):
+    def test_resealing_the_deploy_token_is_a_routine_update(self):
         from plan_policy import rollout_policy
 
-        data = rotation_plan()
-        self.assertEqual(rollout_policy(data, PROFILE), "delete")
+        data = reseal_plan()
+        self.assertEqual(rollout_policy(data, PROFILE), "routine")
         self.assertEqual(len(self.fingerprint(data)), 64)
-        for actions in (["create", "delete"], ["delete"]):
-            with self.subTest(actions=actions):
-                deleted = rotation_plan()
-                token = deleted["resource_changes"][0]
-                token["change"]["actions"] = actions
-                if actions == ["delete"]:
-                    token["change"].update(after=None, after_sensitive=False, after_unknown={})
-                    del deleted["resource_changes"][1]
-                self.assertEqual(rollout_policy(deleted, PROFILE), "delete")
-
-    def test_rotation_by_a_new_token_address_needs_the_delete_opt_in(self):
-        from plan_policy import rollout_policy
-
-        data = rotation_plan()
-        old, secret = data["resource_changes"]
-        new = copy.deepcopy(old)
-        new["address"], new["name"] = "cloudflare_account_token.pages_deploy_2", "pages_deploy_2"
-        new["change"].update(actions=["create"], before=None, before_sensitive=False)
-        old["change"].update(actions=["delete"], after=None, after_sensitive=False, after_unknown={})
-        data["resource_changes"] = [old, new, secret]
-        data["configuration"]["root_module"]["resources"].append({
-            "address": new["address"], "expressions": {field: {"constant_value": "fixture"}
-                                                       for field in ("account_id", "name", "policies")},
-        })
-        secret_configuration = data["configuration"]["root_module"]["resources"][-2]
-        self.assertEqual(secret_configuration["address"], secret["address"])
-        secret_configuration["expressions"]["value"] = {"references": [
-            "cloudflare_account_token.pages_deploy_2.value", "cloudflare_account_token.pages_deploy_2",
-        ]}
-        self.assertEqual(rollout_policy(data, PROFILE), "delete")
-        self.assertEqual(len(self.fingerprint(data)), 64)
-
-    def test_an_unknown_secret_value_from_anything_but_a_new_token_is_blocked(self):
-        from plan_fingerprint import PreviewError
-        from plan_policy import rollout_policy
-
-        cases = {}
-        other = creation_plan()
-        expressions = other["configuration"]["root_module"]["resources"][-1]["expressions"]
-        expressions["value"] = {"references": ["terraform_data.elsewhere.output", "terraform_data.elsewhere"]}
-        cases["other source"] = other
-        mixed = creation_plan()
-        expressions = mixed["configuration"]["root_module"]["resources"][-1]["expressions"]
-        expressions["value"] = {"references": [*TOKEN_REFERENCES["references"], "var.suffix"]}
-        cases["mixed source"] = mixed
-        whole = creation_plan()
-        expressions = whole["configuration"]["root_module"]["resources"][-1]["expressions"]
-        expressions["value"] = {"references": ["cloudflare_account_token.pages_deploy"]}
-        cases["whole token object"] = whole
-        existing = creation_plan()
-        existing["resource_changes"] = [item for item in existing["resource_changes"]
-                                        if item["type"] != "cloudflare_account_token"]
-        cases["token not created"] = existing
-        for name, data in cases.items():
-            with self.subTest(name):
-                self.assertEqual(rollout_policy(data, PROFILE), "blocked")
-                with self.assertRaisesRegex(PreviewError, "unknown material values"):
-                    self.fingerprint(data)
+        self.assertNotEqual(self.fingerprint(data), self.fingerprint(creation_plan()))
 
     def test_resources_outside_the_ownership_boundary_are_blocked(self):
         from plan_policy import rollout_policy
@@ -670,6 +618,8 @@ class HostingPolicyTest(unittest.TestCase):
             ("github_repository.website", {"name": "website", "visibility": "private"}),
             ("github_actions_secret.token", {"repository": REPOSITORY, "secret_name": "OTHER"}),
             ("cloudflare_api_token.user_owned", {"name": "user token"}),
+            # RM's control plane creates the website deploy token; the client's hosting stack never does.
+            ("cloudflare_account_token.pages_deploy", token_values()),
         ):
             with self.subTest(address):
                 data = creation_plan()
@@ -774,14 +724,23 @@ class HostingReviewedApplyTest(unittest.TestCase):
         provenance = json.loads((artifact / "provenance.json").read_text())
         return provenance["policy"], (artifact / "plan.tfplan").exists(), summary.getvalue()
 
-    def test_saved_plan_packages_creates_and_rotation_and_explains_the_opt_in(self):
+    def test_saved_plan_packages_creates_and_a_resealed_token(self):
         policy, packaged, summary = self.saved_plan(creation_plan())
         self.assertEqual((policy, packaged), ("routine", True))
         self.assertIn("Direct Upload (no Git source)", summary)
 
-        policy, packaged, summary = self.saved_plan(rotation_plan())
+        policy, packaged, summary = self.saved_plan(reseal_plan())
+        self.assertEqual((policy, packaged), ("routine", True))
+        self.assertIn("**Update**", summary)
+
+    def test_saved_plan_with_a_delete_explains_the_opt_in(self):
+        data = creation_plan()
+        domain = next(item for item in data["resource_changes"] if item["address"] == "cloudflare_pages_domain.www")
+        domain["change"].update(actions=["delete"], before=domain["change"]["after"], after=None,
+                                after_unknown={}, before_sensitive={}, after_sensitive=False)
+        data["resource_changes"] = [domain]
+        policy, packaged, summary = self.saved_plan(data)
         self.assertEqual((policy, packaged), ("delete", True))
-        self.assertIn("**Replace**", summary)
         self.assertIn("requires the exact delete opt-in in the matching PR", summary)
 
     def test_saved_plan_outside_the_boundary_is_blocked_with_the_hosting_reason(self):
@@ -822,12 +781,12 @@ class HostingStackPreviewTest(test_stack_preview.RenderTests):
         result = self.preview(creation_plan())
         self.assertEqual((result["status"], result["delete"], result["repository_risk"]), ("changes", False, False))
         self.assertRegex(result["fingerprint"], "^[a-f0-9]{64}$")
-        self.assertEqual(result["summary"].count("**Create**"), 10)
-        self.assertEqual(result["summary"].count("**"), 20)
+        self.assertEqual(result["summary"].count("**Create**"), 9)
+        self.assertEqual(result["summary"].count("**"), 18)
 
-    def test_token_rotation_preview_offers_the_delete_opt_in(self):
-        result = self.preview(rotation_plan())
-        self.assertEqual((result["delete"], result["repository_risk"]), (True, False))
+    def test_resealing_preview_needs_no_opt_in(self):
+        result = self.preview(reseal_plan())
+        self.assertEqual((result["status"], result["delete"], result["repository_risk"]), ("changes", False, False))
         self.assertRegex(result["fingerprint"], "^[a-f0-9]{64}$")
 
     def test_blocked_preview_says_why(self):

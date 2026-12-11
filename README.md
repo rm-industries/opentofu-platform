@@ -185,12 +185,12 @@ OPENTOFU_CLIENT_ROOT=/path/to/client /path/to/opentofu-platform/scripts/local-pl
 python3 scripts/client_repository.py --manifest client.json --tag vX.Y.Z --output ../infrastructure [--website]
 ```
 
-It writes the stack registry, `opentofu-client.json`, `.opentofu-version`, a README with only that client's stacks and decisions, AGENTS.md, `.gitignore`, `.editorconfig`, the Dependabot configuration, the four callers pinned at `--tag`, a credential-free `validate.yml` (formatting, `tofu validate` against the lock files, and gitleaks on each PR), and these stacks, each with its lock file:
+It writes the stack registry, `opentofu-client.json`, `.opentofu-version`, a README with only that client's stacks and decisions, AGENTS.md, `.gitignore`, `.editorconfig`, the Dependabot configuration, the four callers pinned at `--tag`, a credential-free `validate.yml` (formatting, `tofu validate` against the lock files, the **Stack guards** check in `tests/test_stack_guards.py`, and gitleaks on each PR), and these stacks, each with its lock file:
 
 - the zone: DNSSEC and TLS settings, plus null MX, SPF `-all` and DMARC `p=reject` when `email_on_domain` is `false`
 - the GitHub repositories stack, which adopts the infrastructure repository itself with `imports.txt`
 - the organization settings, with Dependabot and the dependency graph on for new repositories. The setting that makes outside contributors' workflows need approval isn't among them: the pinned GitHub provider can't manage it, so onboarding applies it, and the generated README says so.
-- with `--website`, the website hosting stack
+- with `--website`, the website hosting stack. It creates no Cloudflare token: RM's control plane creates the website deploy token, and the stack sets the `production` environment's `CLOUDFLARE_API_TOKEN` secret from that token sealed with the environment's public key (`value_encrypted` and `key_id`). The two locals in its `github.tf`, `cloudflare_api_token_ciphertext` and `cloudflare_api_token_key_id`, start as placeholders the plan refuses; fill them from `gh secret set CLOUDFLARE_API_TOKEN --no-store --env production --repo <organization>/<organization>.github.io` and `gh api repos/<organization>/<organization>.github.io/environments/production/secrets/public-key --jq .key_id`. Stack guards refuses a plain `value` or `plaintext_value` (other than the public account ID), `ignore_changes` on a secret, and any `cloudflare_account_token` in the client repository.
 
 The output directory must not exist or be empty. The files come from the templates in `scripts/client_template/`. To change what every client gets, edit a template and regenerate the sample client:
 
@@ -216,7 +216,7 @@ A client repository describes itself in `opentofu-client.json`, beside its stack
 | Field | Used by | Meaning |
 | --- | --- | --- |
 | `zone` | `cloudflare-zone`, `website-hosting` | The Cloudflare zone. The zone profile owns its apex SPF and null MX records and `_dmarc`. The hosting profile owns the apex and `www` website records. |
-| `website.repository` | `website-hosting` | The GitHub repository whose `production` environment receives the Pages deploy token. |
+| `website.repository` | `website-hosting` | The GitHub repository whose `production` environment receives the sealed Pages deploy token. |
 | `website.pages_project` | `website-hosting` | The Cloudflare Pages project and its custom domains. |
 
 Every field is optional. When a field is missing, or the file is, no profile owns the resources that field names, so their plans are blocked. A field of the wrong type is an error. The `github-repositories` profile doesn't read the file. Its values come from the [client manifest](#client-manifest), which stays in the operator's private repository.
@@ -269,7 +269,7 @@ A minimal manifest holds only the required fields. Every other name is derived f
 | `pages_project` | no | `<organization>` | A Cloudflare Pages project name. |
 | `infrastructure_repository` | no | `infrastructure` | A GitHub repository name in the organization. |
 | `cloudflare_tokens.state`, `.read`, `.write` | no | `<CODE> OpenTofu state`, `<CODE> OpenTofu read`, `<CODE> OpenTofu write` | The Cloudflare API token names the wizard tells you to use. |
-| `cloudflare_tokens.website` | no | `<organization> website Pages deploy` | The name of the website deploy token OpenTofu creates. |
+| `cloudflare_tokens.website` | no | `<organization> website Pages deploy` | The name of the website deploy token RM's control plane creates. |
 | `authorization` | yes | | `"missing"`, or `{approver, date, scope, agreement_link}`: `date` is `YYYY-MM-DD` and `agreement_link` is an `https://` link. |
 | `quicken_customer` | no | none | Non-empty, or `null`. |
 

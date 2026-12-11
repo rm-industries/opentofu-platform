@@ -138,8 +138,8 @@ RESOURCE_NAME = r"[a-zA-Z_][a-zA-Z0-9_-]*"
 def bound_unknowns(plan, resource, profile):
     """The unknown fields the profile binds to a resource this plan creates, each with the reference it waits for.
 
-    A binding names one field of one exact resource, such as the website's deploy token secret value, and the
-    attribute it must come from, such as a new account token's value. The configuration expression must reference
+    A binding names one field of one exact resource, such as the website's `www` record content, and the
+    attribute it must come from, such as a new Pages project's subdomain. The configuration expression must reference
     exactly that one attribute: OpenTofu lists the attribute and its resource address and nothing else.
 
     Plan JSON shows only an expression's references, so `${x}` and `${x}.suffix` look the same. Reviewers see the
