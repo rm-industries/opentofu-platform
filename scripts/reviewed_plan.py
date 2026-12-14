@@ -17,8 +17,8 @@ ORGANIZATION_PERMISSIONS = {"read", "write", "admin", "none"}
 
 # The security settings each resource type holds, and nothing else. A repository's dependency security settings
 # are one `enabled` field each, and deleting the resource turns the setting off. The organization settings hold
-# the security defaults for new repositories; the resource is a singleton, so creating it overwrites the live
-# defaults and deleting it resets them.
+# the security defaults for new repositories; the resource is a singleton, so creating it would overwrite every live
+# setting (classify_change blocks a create: the stack adopts them with imports.txt) and deleting it resets them.
 SECURITY_SETTINGS = {"github_repository_vulnerability_alerts", "github_repository_dependabot_security_updates"}
 ORGANIZATION_SETTINGS = "github_organization_settings"
 
@@ -138,8 +138,8 @@ RESOURCE_NAME = r"[a-zA-Z_][a-zA-Z0-9_-]*"
 def bound_unknowns(plan, resource, profile):
     """The unknown fields the profile binds to a resource this plan creates, each with the reference it waits for.
 
-    A binding names one field of one exact resource, such as the website's deploy token secret value, and the
-    attribute it must come from, such as a new account token's value. The configuration expression must reference
+    A binding names one field of one exact resource, such as the website's `www` record content, and the
+    attribute it must come from, such as a new Pages project's subdomain. The configuration expression must reference
     exactly that one attribute: OpenTofu lists the attribute and its resource address and nothing else.
 
     Plan JSON shows only an expression's references, so `${x}` and `${x}.suffix` look the same. Reviewers see the
@@ -254,6 +254,8 @@ def classify_change(plan, resource, profile=None):
         return "blocked"
     before, after = before or {}, after or {}
     resource_type = resource.get("type")
+    if resource_type == ORGANIZATION_SETTINGS and actions == ("create",):
+        return "blocked"
     if resource_type == "github_repository":
         if "delete" in actions and before.get("archive_on_destroy"):
             return "blocked"

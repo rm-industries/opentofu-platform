@@ -16,7 +16,7 @@ import unittest
 
 import registry_fixture  # noqa: F401  Puts the CI modules on the import path.
 from test_organization_settings import ENABLED, SETTINGS, organization_plan
-from test_website_hosting_plan import ACCOUNT, ACCOUNT_SECRET, ZONE, creation_plan
+from test_website_hosting_plan import ACCOUNT, ACCOUNT_SECRET, ZONE, creation_plan, resource
 from workflow_harness import PLATFORM_REPOSITORY, PLATFORM_SHA, Harness, WorkflowError
 from workflow_yaml import load
 
@@ -29,6 +29,11 @@ MAIN = "1" * 40
 BILLING_EMAIL = "billing@example.com"
 WEBSITE_ROOT = "stacks/website/example.com"
 ORGANIZATION_ROOT = "stacks/github/organization"
+ZONE_ROOT = "stacks/cloudflare/zone/example.com"
+REPOSITORIES_ROOT = "stacks/github/repositories"
+# Every registered stack: its ID and root, in registry order.
+STACKS = {"example-zone": ZONE_ROOT, "github-repositories": REPOSITORIES_ROOT,
+          "github-organization": ORGANIZATION_ROOT, "example-website": WEBSITE_ROOT}
 # The bootstrap sets every variable and the token on the tofu-plan and tofu-apply environments, none on the
 # repository.
 VARIABLES = {}
@@ -49,8 +54,43 @@ ENVIRONMENTS = {
 }
 
 
+def zone_plan():
+    """The zone stack's first plan: the zone's settings and its email-refusing records are created."""
+    def record(name, values):
+        return resource(f"cloudflare_dns_record.{name}", ["create"], None,
+                        {"zone_id": ZONE, "proxied": False, "ttl": 1, "priority": None, **values},
+                        {"id": True, "created_on": True, "modified_on": True})
+
+    def setting(name, value):
+        return resource(f"cloudflare_zone_setting.{name}", ["create"], None,
+                        {"zone_id": ZONE, "setting_id": name, "value": value}, {"id": True})
+
+    return {
+        "format_version": "1.2", "terraform_version": "1.13.11", "errored": False, "complete": True,
+        "resource_changes": [
+            resource("cloudflare_zone_dnssec.zone", ["create"], None, {"zone_id": ZONE, "status": "active"},
+                     {"id": True}),
+            setting("ssl", "strict"), setting("always_use_https", "on"), setting("min_tls_version", "1.2"),
+            record("spf", {"name": "example.com", "type": "TXT", "content": '"v=spf1 -all"'}),
+            record("null_mx", {"name": "example.com", "type": "MX", "content": ".", "priority": 0}),
+            record("dmarc", {"name": "_dmarc.example.com", "type": "TXT", "content": '"v=DMARC1; p=reject;"'}),
+        ],
+    }
+
+
+def repositories_plan():
+    """The repositories stack after adopting this repository: nothing to change."""
+    repository = {"name": "infrastructure", "visibility": "public", "has_issues": True, "has_wiki": True}
+    return {
+        "format_version": "1.2", "terraform_version": "1.13.11", "errored": False, "complete": True,
+        "resource_changes": [resource("github_repository.infrastructure", ["no-op"], repository, repository)],
+    }
+
+
 # The plan each sample stack's fake `tofu` returns. SampleClientStackTest keeps them in step with the stacks.
 FIXTURE_PLANS = {
+    ZONE_ROOT: zone_plan,
+    REPOSITORIES_ROOT: repositories_plan,
     WEBSITE_ROOT: creation_plan,
     ORGANIZATION_ROOT: lambda: organization_plan(["update"], SETTINGS, ENABLED),
 }
@@ -77,16 +117,17 @@ class SampleClientPlanTest(SampleClientHarness):
 
     def test_every_registered_stack_is_selected_planned_and_classified(self):
         harness, outputs = self.plan()
-        self.assertEqual(outputs["count"], "2")
+        self.assertEqual(outputs["count"], "4")
         matrix = json.loads(outputs["matrix"])["include"]
-        self.assertEqual({stack["id"]: stack["root"] for stack in matrix},
-                         {"github-organization": ORGANIZATION_ROOT, "example-website": WEBSITE_ROOT})
-        for stack_id in ("github-organization", "example-website"):
+        self.assertEqual({stack["id"]: stack["root"] for stack in matrix}, STACKS)
+        for stack_id in STACKS:
             with self.subTest(stack_id):
                 artifact = harness.artifacts / f"{stack_id}-plan-1"
                 provenance = json.loads((artifact / "provenance.json").read_text())
-                self.assertEqual(provenance["policy"], "routine")
-                self.assertTrue((artifact / "plan.tfplan").is_file())
+                # The repositories stack has adopted this repository and has nothing to change, so it saves no plan.
+                unchanged = stack_id == "github-repositories"
+                self.assertEqual(provenance["policy"], "no-changes" if unchanged else "routine")
+                self.assertEqual((artifact / "plan.tfplan").is_file(), not unchanged)
         summary = (harness.root / "summary.md").read_text()
         self.assertIn("### OpenTofu saved plan for `example-website`", summary)
         self.assertIn("### OpenTofu saved plan for `github-organization`", summary)
@@ -104,7 +145,7 @@ class SampleClientPlanTest(SampleClientHarness):
         planned = [Path(entry["stack"]) for entry in harness.log("tofu") if entry["command"] == "plan"]
         # Each stack plans in the job's client checkout, never in the platform checkout.
         self.assertEqual(sorted(path.relative_to(harness.root).parts[1:] for path in planned),
-                         sorted(tuple(root.split("/")) for root in (ORGANIZATION_ROOT, WEBSITE_ROOT)))
+                         sorted(tuple(root.split("/")) for root in STACKS.values()))
         self.assertEqual({(entry["environment"], entry["token"]) for entry in harness.log("op")},
                          {("fixture-plan-environment", "fixture-plan-token")})
         platform = [checkout for checkout in harness.checkouts if checkout[0] == PLATFORM_REPOSITORY]
@@ -196,7 +237,7 @@ class SampleClientPullRequest(SampleClientHarness):
 
 
 class SampleClientPreviewTest(SampleClientPullRequest):
-    """A same-repository PR changes the organization stack. Main's two stacks are previewed in one comment."""
+    """A same-repository PR changes the organization stack. Main's four stacks are previewed in one comment."""
 
     def test_the_pr_preview_renders_each_stack_and_its_policy_into_one_comment(self):
         harness = self.preview()
@@ -206,9 +247,10 @@ class SampleClientPreviewTest(SampleClientPullRequest):
         body = writes[0][4].split("=", 1)[1]
         self.assertIn("### OpenTofu stack preview", body)
         self.assertIn(f"Head `{self.head}` · Base `{self.base}`", body)
-        for stack_id in ("github-organization", "example-website"):
+        for stack_id in ("example-zone", "github-organization", "example-website"):
             self.assertIn(f"#### {stack_id} · changes", body)
-        self.assertEqual(body.count("Preview ID `"), 2)
+        self.assertIn("#### github-repositories · no changes", body)
+        self.assertEqual(body.count("Preview ID `"), 3)
         self.assertIn("**Create** <code>&quot;cloudflare&#95;ruleset.redirects&quot;</code>", body)
         self.assertIn("| host <code>example.com</code> | <code>&quot;redirect&quot;</code> | <code>301</code>", body)
         self.assertIn("**Update** <code>&quot;github&#95;organization&#95;settings.this&quot;</code>", body)
@@ -223,7 +265,7 @@ class SampleClientPreviewTest(SampleClientPullRequest):
         harness = self.preview()
         planned = [Path(entry["stack"]) for entry in harness.log("tofu") if entry["command"] == "plan"]
         self.assertEqual(sorted(path.relative_to(harness.root).parts[1:] for path in planned),
-                         sorted(("proposed", *root.split("/")) for root in (ORGANIZATION_ROOT, WEBSITE_ROOT)))
+                         sorted(("proposed", *root.split("/")) for root in STACKS.values()))
         self.assertEqual({(entry["environment"], entry["token"]) for entry in harness.log("op")},
                          {("fixture-plan-environment", "fixture-plan-token")})
         self.assertEqual({environment for name, job, environment, _ in harness.jobs

@@ -70,39 +70,37 @@ class WizardStateTest(unittest.TestCase):
         self.assertNotIn(pasted, result.stdout + result.stderr)
 
     def test_fresh_run_plans_every_stage_in_order(self):
-        self.assertEqual(self.stages_to_run(), [1, 2, 3, 4, 5, 6])
+        self.assertEqual(self.stages_to_run(), [1, 2, 3])
 
     def test_resume_skips_completed_stages(self):
         self.state("done", "1")
         self.state("done", "3")
-        self.assertEqual(self.stages_to_run(), [2, 4, 5, 6])
+        self.assertEqual(self.stages_to_run(), [2])
 
     def test_from_reruns_that_stage_and_everything_after(self):
-        for stage in range(1, 7):
+        for stage in range(1, 4):
             self.state("done", str(stage))
         self.assertEqual(self.stages_to_run(), [])
-        self.assertEqual(self.stages_to_run("--from", "4"), [4, 5, 6])
+        self.assertEqual(self.stages_to_run("--from", "2"), [2, 3])
 
     def test_from_rejects_unknown_stage(self):
-        self.assertNotEqual(self.state("plan", "--from", "7").returncode, 0)
+        self.assertNotEqual(self.state("plan", "--from", "4").returncode, 0)
         self.assertNotEqual(self.state("done", "0").returncode, 0)
 
     def test_stage_names_are_listed_in_order(self):
         result = run_helper("stages")
         self.assertEqual(result.returncode, 0, result.stderr)
         names = result.stdout.splitlines()
-        self.assertEqual(len(names), 6)
-        self.assertEqual(names[0], "R2 state bucket and token")
-        self.assertEqual(names[5], "GitHub environments")
+        self.assertEqual(names, ["GitHub Apps", "1Password Environments check", "GitHub environments"])
 
     def test_status_lists_every_stage(self):
         self.state("done", "2")
         lines = self.state("status").stdout.splitlines()
-        self.assertEqual(len(lines), 6)
+        self.assertEqual(len(lines), 3)
         self.assertIn("pending", lines[0])
         self.assertIn("done", lines[1])
-        self.assertIn("R2", lines[0])
-        self.assertIn("GitHub environments", lines[5])
+        self.assertIn("GitHub Apps", lines[0])
+        self.assertIn("GitHub environments", lines[2])
 
 
 def run_helper(*args, stdin=None):
@@ -189,7 +187,7 @@ class WizardEntryPointTest(unittest.TestCase):
     def test_status_reports_without_prompting(self):
         result = self.run_wizard("--status")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(len(result.stdout.splitlines()), 6)
+        self.assertEqual(len(result.stdout.splitlines()), 3)
 
     def test_install_app_stops_when_the_app_id_is_missing(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -203,7 +201,7 @@ class WizardEntryPointTest(unittest.TestCase):
                      "WIZARD_STATE_FILE": str(Path(directory, "state"))},
             )
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("--from 3", result.stdout + result.stderr)
+        self.assertIn("--stage 1", result.stdout + result.stderr)
 
     def test_rejects_unknown_stage(self):
         self.assertNotEqual(self.run_wizard("--from", "9").returncode, 0)

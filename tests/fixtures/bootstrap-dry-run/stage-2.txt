@@ -2,25 +2,23 @@
   example-org infrastructure bootstrap: dry run
   Nothing is created, changed or stored. Values found while running show as <NAME>.
 
-▸ Stage 2/6 · Cloudflare read and write tokens
+▸ Stage 2/3 · 1Password Environments check
   [dry run] use the 1Password vault 'Example Client' (its ID from BOOTSTRAP_VAULT_ID)
-  Create the read token (planning only):
-  ↗ open https://dash.cloudflare.com/<CLOUDFLARE_ACCOUNT_ID>/api-tokens
-  • Manage Account → Account API Tokens → Create Token.
-  • Use the 'Read all resources' template. Name it EX OpenTofu read.
-  • Account resources: Include → the example-org account. Zone resources: Include → All zones from that account.
-  • Continue to summary → Create Token, then copy it.
-  [dry run] ask: Paste the read token (hidden):
-  [dry run] store it in the vault item 'Cloudflare - EX - OpenTofu Plan'
-  [dry run] check the read token is active, save the example.com zone ID and check example-org-opentofu-state has no object-deleting lifecycle rules
+  This stage creates nothing in 1Password: it checks the vault, Environments and service accounts.
+  [dry run] find the 1Password Environment 'EX CI - Plan' and save its ID
+  [dry run] find the 1Password Environment 'EX CI - Deploy' and save its ID
+  [dry run] check the vault holds 'Cloudflare - EX - OpenTofu State'
+  [dry run] check the vault holds 'Cloudflare - EX - OpenTofu Plan'
+  [dry run] check the vault holds 'Cloudflare - EX - OpenTofu Deploy'
+  [dry run] check the vault holds 'OpenTofu - EX - State Encryption'
+  [dry run] check the vault holds 'GitHub App - EX OpenTofu Plan'
+  [dry run] check the vault holds 'GitHub App - EX OpenTofu Deploy'
+  [dry run] check the vault holds 'Service Account Auth Token: EX OpenTofu Plan'
+  [dry run] check the vault holds 'Service Account Auth Token: EX OpenTofu Deploy'
+  [dry run] check the EX OpenTofu Plan service account loads 'EX CI - Plan' and nothing else
+  [dry run] check the EX OpenTofu Deploy service account loads 'EX CI - Deploy' and nothing else
 
-  Create the write token (applies only):
-  • Create Token → Create Custom Token. Name it EX OpenTofu write.
-  • Add one permission row for every row in the read token, choosing Edit instead of Read
-  • wherever Cloudflare offers Edit (keep Read where it doesn't), for both Account and Zone.
-  • Same resources as the read token: the example-org account and all its zones.
-  • Continue to summary → Create Token, then copy it.
-  [dry run] ask: Paste the write token (hidden):
-  [dry run] store it in the vault item 'Cloudflare - EX - OpenTofu Deploy'
-  [dry run] check the write token is active
+  In 1Password, open the vault 'Example Client' sharing settings and leave access to infrastructure owners only.
+  When you rotate the passphrase later, rename the old item to 'OpenTofu - EX - State Encryption (retired …)'
+  and keep it for as long as any state encrypted with it exists.
 

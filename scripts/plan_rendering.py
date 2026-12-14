@@ -227,62 +227,6 @@ def render_pages_project(resource, plan=None, bound=None):
     return "\n".join(lines)
 
 
-PERMISSION_GROUP_SOURCES = {
-    "cloudflare_account_api_token_permission_groups_list": "result",
-    "cloudflare_account_api_token_permission_groups": "permission_groups",
-}
-
-
-def permission_group_names(plan):
-    """Name permission groups from the data sources the plan read, so the preview shows names, not only IDs."""
-    names = {}
-    modules = [((plan or {}).get("prior_state") or {}).get("values", {}).get("root_module", {})]
-    while modules:
-        module = modules.pop()
-        modules.extend(module.get("child_modules", []))
-        for item in module.get("resources", []):
-            field = PERMISSION_GROUP_SOURCES.get(item.get("type"))
-            if item.get("mode") == "data" and field:
-                for group in (item.get("values") or {}).get(field) or []:
-                    if isinstance(group, dict) and isinstance(group.get("id"), str) and isinstance(group.get("name"), str):
-                        names[group["id"]] = group["name"]
-    return names
-
-
-def policy_rows(policies, names):
-    rows = ["| Effect | Permission groups | Resources |", "| --- | --- | --- |"]
-    for policy in policies:
-        groups = ", ".join(
-            f"{literal(names[group.get('id')])} ({code(group.get('id'))})" if group.get("id") in names
-            else code(group.get("id"))
-            for group in policy.get("permission_groups") or []
-        ) or "—"
-        scope = policy.get("resources")
-        try:
-            scope = json.loads(scope) if isinstance(scope, str) else scope
-        except ValueError:
-            pass
-        if isinstance(scope, dict):
-            scope = "<br>".join(f"{code(key)} → {code(value)}" for key, value in scope.items())
-        else:
-            scope = code(scope)
-        rows.append(f"| {code(policy.get('effect'))} | {groups} | {scope} |")
-    return rows
-
-
-def render_account_token(resource, plan=None, bound=None):
-    change = resource["change"]
-    lines = heading(resource) + field_rows(change, ("name", "status"))
-    lines += derived_row(change, "expires_on", "expires_on", lambda value: "never" if value is None else code(value))
-    lines += field_rows(change, ("not_before", "condition"))
-    lines += secret_row(change, "value", ("value",))
-
-    names = permission_group_names(plan)
-    unknown = change["after"] is not None and sensitive_field(change["after_unknown"], "policies")
-    lines += list_tables(change, "policies", "Policies", lambda policies: policy_rows(policies, names), unknown)
-    return "\n".join(lines)
-
-
 def render_repository_environment(resource, plan=None, bound=None):
     def branches(policy):
         policy = policy[0] if isinstance(policy, list) and policy else policy
@@ -372,7 +316,6 @@ def render_ruleset(resource, plan=None, bound=None):
 # and anything else falls back to the generic field summary.
 HOSTING_RENDERERS = {
     "cloudflare_pages_project": render_pages_project,
-    "cloudflare_account_token": render_account_token,
     "cloudflare_pages_domain": render_pages_domain,
     "cloudflare_ruleset": render_ruleset,
     "github_repository_environment": render_repository_environment,

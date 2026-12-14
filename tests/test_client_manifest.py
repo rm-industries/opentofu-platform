@@ -183,6 +183,30 @@ class ResolveTest(unittest.TestCase):
         # Item titles that embed an App name follow its override.
         self.assertEqual(resolved["onepassword"]["items"]["plan-app"], "GitHub App - EX Infra Plan")
 
+    def test_a_resolved_manifest_before_the_domain_is_bought_loads(self):
+        # resolve writes null for the zone (and an unset Quicken customer) until the domain is bought.
+        resolved = client_manifest.resolve(minimal())
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        path = Path(directory.name, "ex.resolved.json")
+        path.write_text(json.dumps(resolved), encoding="utf-8")
+        self.assertEqual(client_manifest.load(str(path)), resolved)
+        self.assertIsNone(client_manifest.load(str(path))["zone_id"])
+
+    def test_a_null_zone_is_valid_but_a_malformed_one_is_not(self):
+        manifest = minimal()
+        manifest["zone_id"] = None
+        self.assertEqual(client_manifest.validate(manifest), [])
+        manifest["zone_id"] = ""
+        self.assertEqual(client_manifest.validate(manifest),
+                         ["zone_id: must be a Cloudflare zone ID (32 hex characters)"])
+
+    def test_zone_id_names_the_missing_zone(self):
+        self.assertEqual(client_manifest.zone_id(client_manifest.resolve(complete())),
+                         "fedcba9876543210fedcba9876543210")
+        with self.assertRaisesRegex(client_manifest.ManifestError, "no zone_id for example.com"):
+            client_manifest.zone_id(client_manifest.resolve(minimal()))
+
     def test_an_invalid_manifest_does_not_resolve(self):
         manifest = minimal()
         del manifest["code"]
@@ -405,6 +429,13 @@ class CommandLineTest(unittest.TestCase):
         result = run_cli("authorization", self.write(minimal()), "--require")
         self.assertEqual((result.returncode, result.stdout), (1, "missing\n"))
         self.assertIn("refusing", result.stderr)
+
+    def test_zone_id_prints_the_zone_or_refuses_before_the_domain_is_bought(self):
+        result = run_cli("zone-id", str(FIXTURE))
+        self.assertEqual((result.returncode, result.stdout), (0, "fedcba9876543210fedcba9876543210\n"))
+        result = run_cli("zone-id", self.write(client_manifest.resolve(minimal())))
+        self.assertEqual((result.returncode, result.stdout), (1, ""))
+        self.assertIn("no zone_id for example.com", result.stderr)
 
     def test_an_unreadable_manifest_fails_cleanly(self):
         result = run_cli("resolve", "/nonexistent/client.json")

@@ -8,7 +8,8 @@ provider "github" {
   }
 }
 
-# The organization's settings as they were when the stack was adopted, so the import plans zero changes.
+# The organization's settings as they were when the stack was adopted, so the import plans zero changes. The stack
+# never creates them (the policy blocks it): imports.txt adopts them before the first plan.
 # Unset profile fields (blog, company, email, location, twitter_username and an empty description) stay out
 # of the configuration: the provider reads them back as empty strings, which match an unset value.
 resource "github_organization_settings" "this" {

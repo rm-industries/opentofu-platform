@@ -81,16 +81,13 @@ class OrganizationSettingsPolicyTest(unittest.TestCase):
                 self.assertEqual(rollout_policy(organization_plan(["update"], ENABLED, after), PROFILE),
                                  "repository-risk")
 
-    def test_creating_the_settings_with_every_default_on_is_routine(self):
+    def test_creating_the_settings_is_blocked_whatever_their_values(self):
+        # The resource is a singleton: creating it overwrites the organization's live settings, so the stack only
+        # ever adopts them, with imports.txt and the adoption workflow, and no opt-in allows a create.
         everything_on = {**SETTINGS, **{field: True for field in SETTINGS if field.endswith("_for_new_repositories")}}
-        self.assertEqual(rollout_policy(organization_plan(["create"], None, everything_on), PROFILE), "routine")
-
-    def test_creating_the_settings_with_any_default_not_on_needs_the_repository_risk_opt_in(self):
-        # The resource is a singleton: creating it overwrites the organization's live settings.
-        for after in (SETTINGS, ENABLED, {**ENABLED, "dependency_graph_enabled_for_new_repositories": None}):
+        for after in (everything_on, SETTINGS, ENABLED):
             with self.subTest(after=after):
-                self.assertEqual(rollout_policy(organization_plan(["create"], None, after), PROFILE),
-                                 "repository-risk")
+                self.assertEqual(rollout_policy(organization_plan(["create"], None, after), PROFILE), "blocked")
 
     def test_deleting_or_replacing_the_settings_needs_the_repository_risk_opt_in(self):
         # Destroying the resource resets the organization's billing email, so it is never a plain delete.

@@ -108,7 +108,6 @@ def website_record(values, plan):
 HOSTING_OWNED = (
     Owned("cloudflare_pages_project", lambda values, plan: pages_project(values.get("name"))),
     Owned("cloudflare_pages_domain", lambda values, plan: pages_project(values.get("project_name"))),
-    Owned("cloudflare_account_token", lambda values, plan: set_to_variable(values, "account_id", plan, "cloudflare_account_id")),
     # The website hosts, www and the apex: a CNAME to the Pages project, or the redirect-only placeholder A.
     Owned("cloudflare_dns_record", website_record),
     Owned("cloudflare_ruleset", lambda values, plan: (
@@ -117,6 +116,8 @@ HOSTING_OWNED = (
     )),
     Owned("github_repository_environment", website_environment),
     Owned("github_repository_environment_deployment_policy", website_environment),
+    # The deploy secrets. RM's control plane creates the deploy token, and the stack sets its secret from the
+    # token sealed for the production environment, so the stack owns no Cloudflare token.
     Owned("github_actions_environment_secret", website_environment),
 )
 
@@ -126,12 +127,6 @@ HOSTING_OWNED = (
 UnknownBinding = namedtuple("UnknownBinding", "type provider target field source_type source_attribute")
 
 HOSTING_UNKNOWN_BINDINGS = (
-    # The deploy token's value, written straight into the website's production environment secret.
-    UnknownBinding(
-        "github_actions_environment_secret", "registry.opentofu.org/integrations/github",
-        lambda values: website_environment(values, None) and values.get("secret_name") == "CLOUDFLARE_API_TOKEN",
-        "value", "cloudflare_account_token", "value",
-    ),
     # The Pages project's pages.dev hostname, which the website host's CNAME points at.
     UnknownBinding(
         "cloudflare_dns_record", "registry.opentofu.org/cloudflare/cloudflare",
@@ -186,15 +181,15 @@ PROFILES = {
         unknown_bindings=(), computed_nested_unknowns=False,
     ),
     "website-hosting": StackProfile(
-        # Deleting or replacing hosting resources, including rotating the deploy token, needs the delete opt-in,
-        # which only the automatic apply after a merge checks.
+        # Deleting or replacing hosting resources needs the delete opt-in, which only the automatic apply after a
+        # merge checks. Rotating the deploy token is a new sealed value for its secret, an in-place update.
         owned=HOSTING_OWNED, risk_policy="delete", resource_risk_policy=None,
         apply_policies={"routine", "delete"}, manual_apply=True, manual_delete_block=(
             "Website hosting deletes and replacements apply only after a merge with the preview's delete opt-in."
         ),
         unsupported_apply=UNSUPPORTED_APPLY,
         block_reason=HOSTING_APPLY_BLOCK, delete_notice=(
-            "This plan deletes or replaces website hosting resources, such as rotating the deploy token. "
+            "This plan deletes or replaces website hosting resources. "
             "It requires the exact delete opt-in in the matching PR."
         ),
         renderers=HOSTING_RENDERERS, renders_replacements=True,

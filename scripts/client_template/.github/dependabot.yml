@@ -1,0 +1,12 @@
+# Opens one PR when the platform publishes a new release tag, bumping every caller's
+# `uses: rm-industries/opentofu-platform/...@<tag>` together.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      opentofu-platform:
+        patterns:
+          - rm-industries/opentofu-platform*

@@ -1,4 +1,14 @@
 {
+  "example-zone": {
+    "root": "stacks/cloudflare/zone/example.com",
+    "state_identity": "cloudflare-zone-example-com",
+    "credential_profile": "cloudflare-zone"
+  },
+  "github-repositories": {
+    "root": "stacks/github/repositories",
+    "state_identity": "github-repositories",
+    "credential_profile": "github-repositories"
+  },
   "github-organization": {
     "root": "stacks/github/organization",
     "state_identity": "github-organization",
