@@ -210,7 +210,7 @@ class _TokenHandler(BaseHTTPRequestHandler):
 
 class Harness:
     # The tag the example callers pin. A release bumps it with them, in the commit it tags.
-    DEFAULT_TAG = "v0.5.0"
+    DEFAULT_TAG = "v0.6.0"
 
     def __init__(self, test, client, github, variables, environments, tag=DEFAULT_TAG):
         """`environments` maps each GitHub environment to its `vars` and `secrets`."""
