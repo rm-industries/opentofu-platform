@@ -48,7 +48,7 @@ jobs:
       contents: read
       id-token: write
       pull-requests: read
-    uses: rm-industries/opentofu-platform/.github/workflows/opentofu-plan.yml@v0.6.0
+    uses: rm-industries/opentofu-platform/.github/workflows/opentofu-plan.yml@v0.7.0
     secrets:
       OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
     with:
@@ -59,13 +59,13 @@ The plan, apply and preview workflows call `opentofu-plan-stack.yml`, `opentofu-
 
 ### Pinning a tag
 
-Call every workflow at the same release tag, such as `@v0.6.0`, and upgrade all four callers together. A commit SHA works too.
+Call every workflow at the same release tag, such as `@v0.7.0`, and upgrade all four callers together. A commit SHA works too.
 
 The platform's scripts always come from the commit the workflow was called at. A reusable workflow can't see its own ref, so each one starts with a `platform` job. It reads the `job_workflow_ref` and `job_workflow_sha` claims from the job's OIDC token, and every other job checks out the platform at exactly that repository and commit, into `.opentofu-platform` beside the client checkout. The `platform` job holds only `id-token: write`, runs no client code and never prints the token. This is why every caller grants `id-token: write`.
 
 ### Upgrading
 
-A client upgrades by changing the tag in all four callers in one PR, for example `@v0.6.0` to `@v0.7.0`. Read the release notes first: a release can add an input, a variable or a permission the callers must grant, and the PR should make those changes too.
+A client upgrades by changing the tag in all four callers in one PR, for example `@v0.7.0` to `@v0.8.0`. Read the release notes first: a release can add an input, a variable or a permission the callers must grant, and the PR should make those changes too.
 
 What to check on the upgrade PR:
 
