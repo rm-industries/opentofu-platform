@@ -312,6 +312,66 @@ def render_ruleset(resource, plan=None, bound=None):
     return "\n".join(lines)
 
 
+def unknown_row(change, label, field, describe, reference=None):
+    """A row whose planned value may wait for a reference, shown after its "known after apply" label."""
+    row = derived_row(change, label, field, describe)
+    if row and reference and row[0].endswith(" _known after apply_ |"):
+        row = [row[0][:-2] + waits_for(reference) + " |"]
+    return row
+
+
+def render_access_application(resource, plan=None, bound=None):
+    def policies(value):
+        if not value:
+            return "—"
+        return code([{key: item for key, item in policy.items() if item is not None} for policy in value])
+
+    change = resource["change"]
+    lines = heading(resource) + field_rows(
+        change, ("name", "type", "domain", "zone_id", "account_id", "session_duration"),
+    )
+    lines += derived_row(change, "destinations", "destinations", lambda value: "—" if not value else code(value))
+    lines += unknown_row(change, "policies", "policies", policies, (bound or {}).get("policies"))
+    return "\n".join(lines)
+
+
+def access_rules(rules):
+    """An include list by kind of rule. Emails show only how many there are; other rules show their kinds."""
+    if not rules:
+        return "—"
+    counts = {}
+    for rule in rules:
+        kinds = [key for key, value in (rule or {}).items() if value is not None] or ["empty rule"]
+        for kind in kinds:
+            counts[kind] = counts.get(kind, 0) + 1
+    parts = []
+    for kind, count in sorted(counts.items()):
+        if kind == "email":
+            parts.append(f"{count} email{'' if count == 1 else 's'}")
+        elif kind == "service_token" and count == 1:
+            token = next(rule["service_token"] for rule in rules if (rule or {}).get("service_token") is not None)
+            parts.append("service token " + code(token.get("token_id")) if isinstance(token, dict) else
+                         "service token")
+        else:
+            parts.append(literal(kind) + ("" if count == 1 else f" × {count}"))
+    return ", ".join(parts)
+
+
+def render_access_policy(resource, plan=None, bound=None):
+    change = resource["change"]
+    lines = heading(resource) + field_rows(change, ("name", "decision", "account_id", "session_duration"))
+    for field in ("include", "require", "exclude"):
+        lines += unknown_row(change, field, field, access_rules, (bound or {}).get(field))
+    return "\n".join(lines)
+
+
+def render_access_service_token(resource, plan=None, bound=None):
+    change = resource["change"]
+    lines = heading(resource) + field_rows(change, ("name", "zone_id", "account_id", "duration", "client_id"))
+    lines += secret_row(change, "client_secret", ("client_secret",))
+    return "\n".join(lines)
+
+
 # The website hosting stack's resources. Its DNS records use the DNS record table,
 # and anything else falls back to the generic field summary.
 HOSTING_RENDERERS = {
@@ -321,6 +381,9 @@ HOSTING_RENDERERS = {
     "github_repository_environment": render_repository_environment,
     "github_repository_environment_deployment_policy": render_deployment_policy,
     "github_actions_environment_secret": render_environment_secret,
+    "cloudflare_zero_trust_access_application": render_access_application,
+    "cloudflare_zero_trust_access_policy": render_access_policy,
+    "cloudflare_zero_trust_access_service_token": render_access_service_token,
 }
 
 

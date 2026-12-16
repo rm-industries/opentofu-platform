@@ -13,6 +13,7 @@ from test_plan_policy import RECORD, plan
 
 
 OTHER_CLIENT = {"zone": "example.net", "website": {"repository": "site", "pages_project": "other-site"}}
+STAGING = {"pages_project": "other-site-dev", "environment": "staging", "host": "dev"}
 
 
 class ClientConfigTest(unittest.TestCase):
@@ -64,6 +65,25 @@ class ClientConfigTest(unittest.TestCase):
         self.use({"zone": 3})
         with self.assertRaises(ValueError):
             self.zone_policy("example.com")
+
+    def test_the_hosting_profile_owns_a_configured_staging_project_and_environment(self):
+        self.use({**OTHER_CLIENT, "website": {**OTHER_CLIENT["website"], "staging": STAGING}})
+        self.assertEqual(self.hosting_policy({"name": "other-site-dev"}, "cloudflare_pages_project"), "routine")
+        self.assertEqual(self.hosting_policy({"name": "other-site"}, "cloudflare_pages_project"), "routine")
+        environment = {"repository": "site", "environment": "staging"}
+        self.assertEqual(self.hosting_policy(environment, "github_repository_environment"), "routine")
+        self.use(OTHER_CLIENT)
+        self.assertEqual(self.hosting_policy({"name": "other-site-dev"}, "cloudflare_pages_project"), "blocked")
+        self.assertEqual(self.hosting_policy(environment, "github_repository_environment"), "blocked")
+
+    def test_a_malformed_staging_deployment_is_an_error(self):
+        for staging in ("dev", {"pages_project": "x", "environment": "staging"},
+                        {**STAGING, "host": "dev.example.net"}, {**STAGING, "environment": "production"},
+                        {**STAGING, "pages_project": "other-site"}, {**STAGING, "host": 3}):
+            with self.subTest(staging=staging):
+                self.use({**OTHER_CLIENT, "website": {**OTHER_CLIENT["website"], "staging": staging}})
+                with self.assertRaises(ValueError):
+                    self.hosting_policy({"name": "other-site"}, "cloudflare_pages_project")
 
 
 if __name__ == "__main__":

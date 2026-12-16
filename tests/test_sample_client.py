@@ -16,7 +16,8 @@ import unittest
 
 import registry_fixture  # noqa: F401  Puts the CI modules on the import path.
 from test_organization_settings import ENABLED, SETTINGS, organization_plan
-from test_website_hosting_plan import ACCOUNT, ACCOUNT_SECRET, ZONE, creation_plan, resource
+from test_website_hosting_plan import ACCOUNT, ACCOUNT_SECRET, ZONE, resource
+from test_website_staging_plan import HIDDEN, staging_plan
 from workflow_harness import PLATFORM_REPOSITORY, PLATFORM_SHA, Harness, WorkflowError
 from workflow_yaml import load
 
@@ -91,7 +92,7 @@ def repositories_plan():
 FIXTURE_PLANS = {
     ZONE_ROOT: zone_plan,
     REPOSITORIES_ROOT: repositories_plan,
-    WEBSITE_ROOT: creation_plan,
+    WEBSITE_ROOT: staging_plan,
     ORGANIZATION_ROOT: lambda: organization_plan(["update"], SETTINGS, ENABLED),
 }
 
@@ -254,6 +255,13 @@ class SampleClientPreviewTest(SampleClientPullRequest):
         self.assertIn("**Create** <code>&quot;cloudflare&#95;ruleset.redirects&quot;</code>", body)
         self.assertIn("| host <code>example.com</code> | <code>&quot;redirect&quot;</code> | <code>301</code>", body)
         self.assertIn("**Update** <code>&quot;github&#95;organization&#95;settings.this&quot;</code>", body)
+        # The website's non-production deployment and its Access gate, with the emails and secrets hidden.
+        self.assertIn("**Create** <code>&quot;cloudflare&#95;zero&#95;trust&#95;access&#95;application.staging&quot;</code>",
+                      body)
+        self.assertIn("| domain | — | <code>&quot;dev.example.com&quot;</code> |", body)
+        self.assertIn("| decision | — | <code>&quot;non&#95;identity&quot;</code> |", body)
+        for hidden in HIDDEN:
+            self.assertNotIn(hidden, body)
         evidence = json.loads(re.search(r"<!-- opentofu-evidence (.*) -->", body)[1])
         self.assertEqual((evidence["merge"], evidence["tree"]), (self.merge, self.tree))
         self.assertTrue(all(re.fullmatch("[a-f0-9]{64}", stack["fingerprint"])
@@ -275,7 +283,7 @@ class SampleClientPreviewTest(SampleClientPullRequest):
         from plan_policy import HOSTING_APPLY_BLOCK
         from test_website_hosting_plan import resource
 
-        plan = creation_plan()
+        plan = staging_plan()
         plan["resource_changes"].append(resource("github_repository.website", ["create"], None, {"name": "x"}))
         self.website_plan = plan
         body = self.preview().log("gh")[0][4]

@@ -190,7 +190,7 @@ It writes the stack registry, `opentofu-client.json`, `.opentofu-version`, a REA
 - the zone: DNSSEC and TLS settings, plus null MX, SPF `-all` and DMARC `p=reject` when `email_on_domain` is `false`
 - the GitHub repositories stack, which adopts the infrastructure repository itself with `imports.txt`
 - the organization settings, with Dependabot and the dependency graph on for new repositories. They are adopted, never created: `github_organization_settings` is a singleton, so the policy blocks a create, which would overwrite every live setting. Before the stack's first plan, its `imports.txt` binds it to the organization's numeric ID and `organization.tf` declares the live settings, and `opentofu-adoption.yml` imports it. The setting that makes outside contributors' workflows need approval isn't among them: the pinned GitHub provider can't manage it, so onboarding applies it, and the generated README says so.
-- with `--website`, the website hosting stack. It creates no Cloudflare token: RM's control plane creates the website deploy token, and the stack sets the `production` environment's `CLOUDFLARE_API_TOKEN` secret from that token sealed with the environment's public key (`value_encrypted` and `key_id`). The two locals in its `github.tf`, `cloudflare_api_token_ciphertext` and `cloudflare_api_token_key_id`, start as placeholders the plan refuses; fill them from `gh secret set CLOUDFLARE_API_TOKEN --no-store --env production --repo <organization>/<organization>.github.io` and `gh api repos/<organization>/<organization>.github.io/environments/production/secrets/public-key --jq .key_id`. Stack guards refuses a plain `value` or `plaintext_value` (other than the public account ID), `ignore_changes` on a secret, and any `cloudflare_account_token` in the client repository.
+- with `--website`, the website hosting stack. It creates no Cloudflare token: RM's control plane creates the website deploy token, and the stack sets the `production` environment's `CLOUDFLARE_API_TOKEN` secret from that token sealed with the environment's public key (`value_encrypted` and `key_id`). The two locals in its `github.tf`, `cloudflare_api_token_ciphertext` and `cloudflare_api_token_key_id`, start as placeholders the plan refuses; fill them from `gh secret set CLOUDFLARE_API_TOKEN --no-store --env production --repo <organization>/<organization>.github.io` and `gh api repos/<organization>/<organization>.github.io/environments/production/secrets/public-key --jq .key_id`. Stack guards refuses a plain `value` or `plaintext_value` (other than the public account ID), `ignore_changes` on a secret, and any `cloudflare_account_token` in the client repository. With the manifest's `website_staging`, the stack also gets `staging.tf`: the [non-production website](#non-production-website) behind Cloudflare Access, deployed only from `branch`, with its own sealed deploy token secret and the service token's credentials as `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET`. Stack guards allows a secret's `value` to be only the account ID or a service token's `client_id` or `client_secret`.
 
 The output directory must not exist or be empty. The files come from the templates in `scripts/client_template/`. To change what every client gets, edit a template and regenerate the sample client:
 
@@ -208,7 +208,12 @@ A client repository describes itself in `opentofu-client.json`, beside its stack
   "zone": "example.com",
   "website": {
     "repository": "example-org.github.io",
-    "pages_project": "example-site"
+    "pages_project": "example-site",
+    "staging": {
+      "pages_project": "example-site-dev",
+      "environment": "staging",
+      "host": "dev"
+    }
   }
 }
 ```
@@ -218,8 +223,31 @@ A client repository describes itself in `opentofu-client.json`, beside its stack
 | `zone` | `cloudflare-zone`, `website-hosting` | The Cloudflare zone. The zone profile owns its apex SPF and null MX records and `_dmarc`. The hosting profile owns the apex and `www` website records. |
 | `website.repository` | `website-hosting` | The GitHub repository whose `production` environment receives the sealed Pages deploy token. |
 | `website.pages_project` | `website-hosting` | The Cloudflare Pages project and its custom domains. |
+| `website.staging` | `website-hosting` | Optional: a non-production website behind zone-level Cloudflare Access (below). `pages_project` is a second Pages project, other than `website.pages_project`. `environment` is the repository's GitHub environment for it, other than `production`. `host` is one DNS label other than `www`, such as `dev`: the site is `<host>.<zone>`. All three are required. |
 
 Every field is optional. When a field is missing, or the file is, no profile owns the resources that field names, so their plans are blocked. A field of the wrong type is an error. The `github-repositories` profile doesn't read the file. Its values come from the [client manifest](#client-manifest), which stays in the operator's private repository.
+
+### Non-production website
+
+With `website.staging`, the `website-hosting` profile also owns:
+
+- the second Pages project, and its Pages domain on `<host>.<zone>` only
+- a proxied CNAME for `<host>.<zone>`, pointing at that project
+- the named GitHub environment in `website.repository`, its deployment branch policy and its environment secrets. Two of them may hold the service token's credentials before the token exists: `CF_ACCESS_CLIENT_ID`, waiting only for a new token's `client_id`, and `CF_ACCESS_CLIENT_SECRET`, waiting only for its `client_secret`. So the website's CI can reach the site through Access, and nobody handles the credentials.
+- the Access gate, covering only `<host>.<zone>`:
+  - a self-hosted `cloudflare_zero_trust_access_application` on the configured zone (`zone_id` is `var.cloudflare_zone_id`)
+  - `cloudflare_zero_trust_access_policy`: an `allow` policy that includes only emails, or a `non_identity` (service auth) policy that includes only service tokens. Cloudflare keeps reusable policies on the account, so the policy's `account_id` is `var.cloudflare_account_id`. A policy is owned only when the gate is the one application using it, and the gate may use only the stack's own policies, each by reference.
+  - a `cloudflare_zero_trust_access_service_token` on the configured zone
+
+Creating and updating these, in one PR, is routine. Deleting or replacing any of them, the Access application and policies included, needs the delete opt-in. The policy's email list comes from a sensitive variable, and the preview shows it only as `_sensitive_`. The service token's secret is never shown. The application's domain, each policy's decision and the token's name stay visible. Access on another zone or host, a third Pages project, another environment, a record for another host, a policy letting everyone or any service token in, and a policy attached to another application are all blocked.
+
+The generator writes this as `staging.tf` from the manifest's `website_staging`. Before its first apply:
+
+- **Token permissions.** The client's Plan token needs read and the Deploy token needs edit on the zone's **Access: Apps and Policies** and **Access: Service Tokens**, and on the account's **Access: Apps and Policies**, which covers the reusable policies.
+- **The email list.** Set `TF_VAR_access_emails`, a JSON list such as `["reviewer@example.com"]`, in both 1Password Environments. The plan fails without it.
+- **The deploy token.** Seal the website deploy token for the new environment into the `staging_cloudflare_api_token_*` locals, as for `production`.
+
+Access gates only `<host>.<zone>`. The project's own `pages.dev` address isn't on the zone, so the gate doesn't cover it.
 
 ## Client manifest
 
@@ -267,6 +295,7 @@ A minimal manifest holds only the required fields. Every other name is derived f
 | `github_apps.plan`, `.deploy` | no | `<CODE> OpenTofu Plan`, `<CODE> OpenTofu Deploy` | At most 34 characters, GitHub's limit. |
 | `state_bucket` | no | `<organization>-opentofu-state` | An R2 bucket name. |
 | `pages_project` | no | `<organization>` | A Cloudflare Pages project name. |
+| `website_staging` | no | none | `null`, or `{host, pages_project, environment, branch}` for a [non-production website](#non-production-website). `host` is required: one DNS label other than `www`. `pages_project` defaults to `<pages_project>-<host>` and must differ from `pages_project`. `environment` defaults to the host and can't be `production`. `branch`, the only branch that deploys it, defaults to the host and can't be `main`. The generator needs `--website` with it. |
 | `infrastructure_repository` | no | `infrastructure` | A GitHub repository name in the organization. |
 | `cloudflare_tokens.state`, `.read`, `.write` | no | `<CODE> OpenTofu state`, `<CODE> OpenTofu read`, `<CODE> OpenTofu write` | The names of the state, read and write tokens the operator's control plane creates. |
 | `cloudflare_tokens.website` | no | `<organization> website Pages deploy` | The name of the website deploy token RM's control plane creates. |

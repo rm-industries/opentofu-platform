@@ -111,6 +111,33 @@ class ValidateTest(unittest.TestCase):
                     "infrastructure_repository: must be a GitHub repository name (1 to 100 of A-Z, a-z, 0-9, ., _ and -)",
                 ])
 
+    def test_a_non_production_website_needs_one_host_label_its_own_project_and_environment(self):
+        for staging, error in (
+            ("dev", "website_staging: must be an object"),
+            ({}, "website_staging.host: required"),
+            ({"host": "dev", "ref": "dev"}, "website_staging.ref: unknown field"),
+            ({"host": "dev.example.com"}, "website_staging.host: must be one DNS label other than www, such as dev"),
+            ({"host": "www"}, "website_staging.host: must be one DNS label other than www, such as dev"),
+            ({"host": "dev", "pages_project": "Dev Site"},
+             "website_staging.pages_project: must be a Cloudflare Pages project name (1 to 58 of a-z, 0-9 and -)"),
+            ({"host": "dev", "pages_project": "example-org"},
+             "website_staging.pages_project: must differ from pages_project"),
+            ({"host": "dev", "environment": "production"},
+             "website_staging.environment: must be a GitHub environment name other than production"),
+            ({"host": "dev", "environment": ""},
+             "website_staging.environment: must be a GitHub environment name other than production"),
+            ({"host": "dev", "branch": "main"}, "website_staging.branch: must be a Git branch name other than main"),
+            ({"host": "dev", "branch": "a..b"}, "website_staging.branch: must be a Git branch name other than main"),
+            ({"host": "dev", "branch": "-dev"}, "website_staging.branch: must be a Git branch name other than main"),
+        ):
+            with self.subTest(staging=staging):
+                self.assertEqual(client_manifest.validate({**minimal(), "website_staging": staging}), [error])
+        long = {**minimal(), "pages_project": "p" * 55, "website_staging": {"host": "dev"}}
+        self.assertEqual(client_manifest.validate(long), [
+            f"website_staging.pages_project: the default {'p' * 55 + '-dev'!r} is longer than a Cloudflare Pages "
+            "project name may be; set one",
+        ])
+
     def test_the_website_deploy_token_defaults_to_the_organization(self):
         self.assertEqual(client_manifest.resolve(minimal())["cloudflare_tokens"]["website"],
                          "example-org website Pages deploy")
@@ -160,7 +187,18 @@ class ResolveTest(unittest.TestCase):
         expected["authorization"] = "missing"
         expected["zone_id"] = None
         expected["quicken_customer"] = None
+        expected["website_staging"] = None
         self.assertEqual(client_manifest.resolve(minimal()), expected)
+
+    def test_a_non_production_website_defaults_its_project_and_environment_from_its_host(self):
+        manifest = {**minimal(), "pages_project": "example-site", "website_staging": {"host": "dev"}}
+        resolved = client_manifest.resolve(manifest)
+        self.assertEqual(resolved["website_staging"],
+                         {"host": "dev", "pages_project": "example-site-dev", "environment": "dev", "branch": "dev"})
+        self.assertEqual(client_manifest.resolve(resolved), resolved)
+        manifest["website_staging"] = {"host": "preview", "pages_project": "example-preview",
+                                       "environment": "staging", "branch": "release/next"}
+        self.assertEqual(client_manifest.resolve(manifest)["website_staging"], manifest["website_staging"])
 
     def test_any_name_can_be_overridden(self):
         manifest = minimal()
