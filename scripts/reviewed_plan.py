@@ -158,15 +158,16 @@ def bound_unknowns(plan, resource, profile):
         references = set(expression.get("references") or [])
         attribute = re.compile(rf"({re.escape(binding.source_type)}\.{RESOURCE_NAME})\.{re.escape(binding.source_attribute)}")
         matches = [match for match in map(attribute.fullmatch, references) if match]
-        if len(matches) != 1 or references - {matches[0][0], matches[0][1]}:
+        if not matches or len(matches) > 1 and not binding.many or references - {
+            part for match in matches for part in (match[0], match[1])
+        }:
             continue
-        source = matches[0][1]
-        if any(
-            item["address"] == source and item.get("mode") == "managed" and not item.get("module_address")
-            and "create" in item["change"]["actions"]
-            for item in plan.get("resource_changes", [])
-        ):
-            found[binding.field] = matches[0][0]
+        created = {
+            item["address"] for item in plan.get("resource_changes", [])
+            if item.get("mode") == "managed" and not item.get("module_address") and "create" in item["change"]["actions"]
+        }
+        if all(match[1] in created for match in matches):
+            found[binding.field] = ", ".join(sorted(match[0] for match in matches))
     return found
 
 
@@ -220,7 +221,8 @@ def change_unknowns(plan, resource, profile=None):
         computed_only |= {"id", "created_on", "modified_on", "comment_modified_on", "tags_modified_on", "meta", "proxiable"}
     if not attributes and change["actions"] in (["create"], ["delete", "create"], ["create", "delete"]):
         computed_only |= COMPUTED_IDENTIFIERS
-    computed_only |= set(bound_unknowns(plan, resource, profile))
+    # A bound field may wait only for its references, whether or not part of it is already known.
+    bound = set(bound_unknowns(plan, resource, profile))
     # Provider schemas don't mark nested blocks computed. A block the configuration doesn't set,
     # such as a new repository's security_and_analysis, only ever holds values the provider chose.
     if configured is not None:
@@ -229,7 +231,7 @@ def change_unknowns(plan, resource, profile=None):
     nested_computed = profile in PROFILES and PROFILES[profile].computed_nested_unknowns
     kept = {}
     for field, value in unknown.items():
-        if field in computed_only and field not in after:
+        if field in bound or field in computed_only and field not in after:
             continue
         nested = (attributes.get(field, {}).get("nested_type") or {}).get("attributes")
         if nested_computed and nested and not isinstance(value, bool):

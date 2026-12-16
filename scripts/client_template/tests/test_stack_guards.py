@@ -57,16 +57,19 @@ class StackGuardsTest(unittest.TestCase):
                         self.assertEqual(value.strip(), "var.cloudflare_account_id")
 
     def test_the_website_deploy_token_secret_is_sealed(self):
-        # The plan never needs the deploy token: the secret takes the token sealed with the production
+        # The plan never needs the deploy token: each environment's secret takes the token sealed with that
         # environment's public key, which only GitHub can decrypt.
         for root in hosting_roots():
             with self.subTest(stack=root):
-                deploy = [body for text in configuration(ROOT / root).values() for _, body in secrets(text)
-                          if DEPLOY_SECRET.search(body)]
-                self.assertEqual(len(deploy), 1, "the stack must manage exactly one CLOUDFLARE_API_TOKEN secret")
-                self.assertRegex(deploy[0], r"\n\s*value_encrypted\s*=")
-                self.assertRegex(deploy[0], r"\n\s*key_id\s*=")
-                self.assertNotRegex(deploy[0], r"\n\s*(value|plaintext_value)\s*=")
+                deploy = [(address, body) for text in configuration(ROOT / root).values()
+                          for address, body in secrets(text) if DEPLOY_SECRET.search(body)]
+                self.assertIn("github_actions_environment_secret.cloudflare_api_token",
+                              [address for address, _ in deploy], "the stack must seal production's deploy token")
+                for address, body in deploy:
+                    with self.subTest(secret=address):
+                        self.assertRegex(body, r"\n\s*value_encrypted\s*=")
+                        self.assertRegex(body, r"\n\s*key_id\s*=")
+                        self.assertNotRegex(body, r"\n\s*(value|plaintext_value)\s*=")
 
 
 if __name__ == "__main__":

@@ -2,6 +2,11 @@
   "zone": "example.com",
   "website": {
     "repository": "example-org.github.io",
-    "pages_project": "example-site"
+    "pages_project": "example-site",
+    "staging": {
+      "pages_project": "example-site-dev",
+      "environment": "staging",
+      "host": "dev"
+    }
   }
 }

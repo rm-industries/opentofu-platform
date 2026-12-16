@@ -37,7 +37,7 @@ ONEPASSWORD_CATEGORIES = frozenset((
 REQUIRED = ("code", "display_name", "organization", "domain", "email_on_domain", "authorization")
 TOP_LEVEL = REQUIRED + (
     "zone_id", "onepassword", "github_apps", "state_bucket", "pages_project", "infrastructure_repository",
-    "cloudflare_tokens", "quicken_customer",
+    "cloudflare_tokens", "quicken_customer", "website_staging",
 )
 # The Cloudflare API tokens the bootstrap creates: the R2 state token and the read and write tokens.
 TOKEN_KEYS = ("state", "read", "write", "website")
@@ -54,6 +54,11 @@ ZONE_ID = re.compile(r"[0-9a-f]{32}")
 BUCKET = re.compile(r"[a-z0-9][a-z0-9-]{1,61}[a-z0-9]")
 # Cloudflare Pages project names.
 PAGES_PROJECT = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,56}[a-z0-9])?")
+# One DNS label: the non-production website's host is <host>.<domain>.
+HOST_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+# GitHub environment names.
+ENVIRONMENT = re.compile(r"[A-Za-z0-9._-]{1,255}")
+STAGING_KEYS = ("host", "pages_project", "environment")
 DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 REPOSITORY = re.compile(r"(?!\.\.?$)[A-Za-z0-9._-]{1,100}")
 
@@ -192,12 +197,50 @@ def _check_authorization(errors, value):
 
 # Optional fields a resolved manifest writes as null while they are unset: the zone until the domain is bought, and
 # the Quicken customer. Null means the same as leaving the field out.
-NULLABLE = ("zone_id", "quicken_customer")
+NULLABLE = ("zone_id", "quicken_customer", "website_staging")
 
 
 def _check_pattern(errors, manifest, key, pattern, description):
     if key in manifest and not (isinstance(manifest[key], str) and pattern.fullmatch(manifest[key])):
         errors.append(f"{key}: must be {description}")
+
+
+def _check_staging(errors, manifest):
+    staging = manifest["website_staging"]
+    if not isinstance(staging, dict):
+        errors.append("website_staging: must be an object")
+        return
+    for key in sorted(set(staging) - set(STAGING_KEYS)):
+        errors.append(f"website_staging.{key}: unknown field")
+    if "host" not in staging:
+        errors.append("website_staging.host: required")
+    elif not (isinstance(staging["host"], str) and HOST_LABEL.fullmatch(staging["host"]) and staging["host"] != "www"):
+        errors.append("website_staging.host: must be one DNS label other than www, such as dev")
+    if "pages_project" in staging:
+        project = staging["pages_project"]
+        if not (isinstance(project, str) and PAGES_PROJECT.fullmatch(project)):
+            errors.append("website_staging.pages_project: must be a Cloudflare Pages project name "
+                          "(1 to 58 of a-z, 0-9 and -)")
+        elif project == manifest.get("pages_project", manifest.get("organization")):
+            errors.append("website_staging.pages_project: must differ from pages_project")
+    if "environment" in staging and not (
+        isinstance(staging["environment"], str) and ENVIRONMENT.fullmatch(staging["environment"])
+        and staging["environment"] != "production"
+    ):
+        errors.append("website_staging.environment: must be a GitHub environment name other than production")
+
+
+def _resolve_staging(manifest, pages_project):
+    """The non-production website: its host, its Pages project (default `<pages_project>-<host>`) and its GitHub
+    environment (default the host), or None."""
+    staging = manifest.get("website_staging")
+    if staging is None:
+        return None
+    return {
+        "host": staging["host"],
+        "pages_project": staging.get("pages_project", f"{pages_project}-{staging['host']}"),
+        "environment": staging.get("environment", staging["host"]),
+    }
 
 
 def validate(manifest):
@@ -228,6 +271,8 @@ def validate(manifest):
         _check_names(errors, "cloudflare_tokens", manifest["cloudflare_tokens"], TOKEN_KEYS)
     if "quicken_customer" in manifest:
         _check_text(errors, "quicken_customer", manifest["quicken_customer"])
+    if "website_staging" in manifest:
+        _check_staging(errors, manifest)
     if "authorization" in manifest:
         _check_authorization(errors, manifest["authorization"])
     if "github_apps" in manifest:
@@ -276,6 +321,10 @@ def validate(manifest):
     for title, keys in sorted(titles.items()):
         if len(keys) > 1:
             errors.append(f"onepassword.items: {', '.join(keys)} share the title {title!r}")
+    staging = resolved["website_staging"]
+    if staging is not None and not PAGES_PROJECT.fullmatch(staging["pages_project"]):
+        errors.append(f"website_staging.pages_project: the default {staging['pages_project']!r} is longer than a "
+                      "Cloudflare Pages project name may be; set one")
     environments = resolved["onepassword"]["environments"]
     if environments["plan"] == environments["deploy"]:
         errors.append("onepassword.environments: plan and deploy must differ")
@@ -323,6 +372,7 @@ def _resolve(manifest):
         "cloudflare_tokens": tokens,
         "authorization": manifest["authorization"],
         "quicken_customer": manifest.get("quicken_customer"),
+        "website_staging": _resolve_staging(manifest, manifest.get("pages_project", organization)),
     }
     return resolved
 
