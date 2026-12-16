@@ -1,6 +1,6 @@
 # The non-production site, dev.example.com: a second Direct Upload
-# Pages project, deployed only from the staging branch through
-# the staging environment, behind zone-level Cloudflare Access.
+# Pages project, deployed only from the dev branch through the
+# staging environment, behind zone-level Cloudflare Access.
 # Only the people in var.access_emails, and requests carrying the service
 # token below, get through.
 #
@@ -10,7 +10,7 @@
 resource "cloudflare_pages_project" "staging" {
   account_id        = var.cloudflare_account_id
   name              = "example-site-dev"
-  production_branch = "staging"
+  production_branch = "dev"
 }
 
 resource "cloudflare_dns_record" "staging" {
@@ -31,8 +31,8 @@ resource "cloudflare_pages_domain" "staging" {
   depends_on = [cloudflare_dns_record.staging]
 }
 
-# Only the staging branch can use this environment's deploy
-# credentials.
+# Only the dev branch can use this environment's deploy and
+# Access credentials.
 resource "github_repository_environment" "staging" {
   repository  = local.website_repository
   environment = "staging"
@@ -46,7 +46,7 @@ resource "github_repository_environment" "staging" {
 resource "github_repository_environment_deployment_policy" "staging" {
   repository     = github_repository_environment.staging.repository
   environment    = github_repository_environment.staging.environment
-  branch_pattern = "staging"
+  branch_pattern = "dev"
 }
 
 resource "github_actions_environment_secret" "staging_cloudflare_account_id" {
@@ -98,6 +98,22 @@ variable "access_emails" {
 resource "cloudflare_zero_trust_access_service_token" "staging" {
   zone_id = var.cloudflare_zone_id
   name    = "example-site-dev CI"
+}
+
+# The website's CI reads the token's credentials from the staging
+# environment, so nobody handles them: they live only in state and GitHub.
+resource "github_actions_environment_secret" "staging_access_client_id" {
+  repository  = github_repository_environment.staging.repository
+  environment = github_repository_environment.staging.environment
+  secret_name = "CF_ACCESS_CLIENT_ID"
+  value       = cloudflare_zero_trust_access_service_token.staging.client_id
+}
+
+resource "github_actions_environment_secret" "staging_access_client_secret" {
+  repository  = github_repository_environment.staging.repository
+  environment = github_repository_environment.staging.environment
+  secret_name = "CF_ACCESS_CLIENT_SECRET"
+  value       = cloudflare_zero_trust_access_service_token.staging.client_secret
 }
 
 # Cloudflare keeps reusable Access policies on the account. The platform's

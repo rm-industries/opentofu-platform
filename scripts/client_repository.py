@@ -84,7 +84,7 @@ def _values(resolved, tag, website):
     staging = resolved.get("website_staging") if website else None
     if staging:
         values.update(staging_host=staging["host"], staging_pages_project=staging["pages_project"],
-                      staging_environment=staging["environment"])
+                      staging_environment=staging["environment"], staging_branch=staging["branch"])
         values["staging_manages"] = render(
             "; and the non-production project `{{staging_pages_project}}` on `{{staging_host}}.{{domain}}`, its "
             "`{{staging_environment}}` environment and the Cloudflare Access gate in front of it", values)
@@ -103,7 +103,7 @@ def _values(resolved, tag, website):
     if staging:
         values["website_decisions"] += render(
             "- **Non-production website:** `{{staging_host}}.{{domain}}` serves the Pages project "
-            "`{{staging_pages_project}}`, deployed from the `{{staging_environment}}` branch through the "
+            "`{{staging_pages_project}}`, deployed from the `{{staging_branch}}` branch through the "
             "`{{staging_environment}}` environment, with the same deploy token sealed for that environment. "
             "Zone-level Cloudflare Access lets in only the emails in `TF_VAR_access_emails`, a sensitive list in both "
             "1Password Environments, and the stack's service token. The Plan and Deploy tokens need Access "

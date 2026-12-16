@@ -14,6 +14,10 @@ SUFFIXES = (".tf", ".tf.json", ".tofu", ".tofu.json")
 COMMENT = re.compile(r"(?m)^\s*(#|//).*$")
 SECRET = re.compile(
     r'^resource "(github_actions(?:_environment|_organization)?_secret)" "([^"]+)" \{(.*?)^\}', re.M | re.S)
+ALLOWED_VALUE = re.compile(
+    r"^(?:var\.cloudflare_account_id"
+    r"|cloudflare_zero_trust_access_service_token\.[A-Za-z_][A-Za-z0-9_-]*\.(?:client_id|client_secret))$"
+)
 DEPLOY_SECRET = re.compile(r'\n\s*secret_name\s*=\s*"CLOUDFLARE_API_TOKEN"\s*\n')
 
 
@@ -47,14 +51,15 @@ class StackGuardsTest(unittest.TestCase):
     def test_no_secret_takes_a_plaintext_value_or_ignores_changes(self):
         # A plain value puts the secret in the plan and the Plan Environment. ignore_changes doesn't protect it
         # either: GitHub provider 6.13.0 re-sends the value in state after any out-of-band change. The only plain
-        # value allowed is the Cloudflare account ID, which is a public ID.
+        # values allowed are the Cloudflare account ID, which is a public ID, and the non-production site's Access
+        # service token credentials, which this repository creates and only its state and GitHub ever hold.
         for path, text in configuration(ROOT).items():
             for address, body in secrets(text):
                 with self.subTest(path=path, secret=address):
                     self.assertNotRegex(body, r"\n\s*plaintext_value\s*=")
                     self.assertNotIn("ignore_changes", body)
                     for value in re.findall(r"\n\s*value\s*=\s*(.*)", body):
-                        self.assertEqual(value.strip(), "var.cloudflare_account_id")
+                        self.assertRegex(value.strip(), ALLOWED_VALUE)
 
     def test_the_website_deploy_token_secret_is_sealed(self):
         # The plan never needs the deploy token: each environment's secret takes the token sealed with that

@@ -110,6 +110,19 @@ ZONE_OWNED = (
 )
 
 
+# The service token's credentials, by attribute, and the environment secret each one goes in.
+ACCESS_CREDENTIAL_SECRETS = {"client_id": "CF_ACCESS_CLIENT_ID", "client_secret": "CF_ACCESS_CLIENT_SECRET"}
+
+
+def staging_environment(values):
+    """The website repository's non-production environment."""
+    config = client_config()
+    return config["staging"] is not None and config["repository"] is not None and (
+        values.get("repository") == config["repository"]
+        and values.get("environment") == config["staging"]["environment"]
+    )
+
+
 def website_environment(values, plan, address=None):
     """The website repository's production environment, or the non-production deployment's named one."""
     config = client_config()
@@ -301,6 +314,13 @@ HOSTING_UNKNOWN_BINDINGS = (
     UnknownBinding(
         ACCESS_APPLICATION, CLOUDFLARE_PROVIDER, lambda values: True, "policies", ACCESS_POLICY, "id", many=True,
     ),
+    # The new service token's credentials, each in its own secret of the non-production environment, where the
+    # website's CI reads them to reach the site through Access.
+    *(UnknownBinding(
+        "github_actions_environment_secret", "registry.opentofu.org/integrations/github",
+        lambda values, name=name: values.get("secret_name") == name and staging_environment(values),
+        "value", "cloudflare_zero_trust_access_service_token", attribute,
+    ) for attribute, name in ACCESS_CREDENTIAL_SECRETS.items()),
 )
 
 

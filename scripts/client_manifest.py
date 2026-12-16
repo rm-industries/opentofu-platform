@@ -58,7 +58,9 @@ PAGES_PROJECT = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,56}[a-z0-9])?")
 HOST_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 # GitHub environment names.
 ENVIRONMENT = re.compile(r"[A-Za-z0-9._-]{1,255}")
-STAGING_KEYS = ("host", "pages_project", "environment")
+# Git branch names: no leading - or /, no .., no spaces or ref-syntax characters.
+BRANCH = re.compile(r"(?![-/])(?!.*\.\.)(?!.*//)[A-Za-z0-9._/-]{1,255}(?<![./])")
+STAGING_KEYS = ("host", "pages_project", "environment", "branch")
 DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 REPOSITORY = re.compile(r"(?!\.\.?$)[A-Za-z0-9._-]{1,100}")
 
@@ -228,11 +230,15 @@ def _check_staging(errors, manifest):
         and staging["environment"] != "production"
     ):
         errors.append("website_staging.environment: must be a GitHub environment name other than production")
+    if "branch" in staging and not (
+        isinstance(staging["branch"], str) and BRANCH.fullmatch(staging["branch"]) and staging["branch"] != "main"
+    ):
+        errors.append("website_staging.branch: must be a Git branch name other than main")
 
 
 def _resolve_staging(manifest, pages_project):
-    """The non-production website: its host, its Pages project (default `<pages_project>-<host>`) and its GitHub
-    environment (default the host), or None."""
+    """The non-production website: its host, its Pages project (default `<pages_project>-<host>`), its GitHub
+    environment (default the host) and the only branch it deploys from (default the host), or None."""
     staging = manifest.get("website_staging")
     if staging is None:
         return None
@@ -240,6 +246,7 @@ def _resolve_staging(manifest, pages_project):
         "host": staging["host"],
         "pages_project": staging.get("pages_project", f"{pages_project}-{staging['host']}"),
         "environment": staging.get("environment", staging["host"]),
+        "branch": staging.get("branch", staging["host"]),
     }
 
 

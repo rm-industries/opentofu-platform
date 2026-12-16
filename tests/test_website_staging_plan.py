@@ -21,6 +21,8 @@ STAGING_CONFIG = ROOT / "tests/fixtures/opentofu-client-staging.json"
 HOST = f"dev.{APEX}"
 PROJECT = "example-site-dev"
 ENVIRONMENT = "staging"
+# The only branch the environment deploys from.
+BRANCH = "dev"
 TOKEN = "example-site-dev CI"
 # Fixture values the preview must never show.
 EMAILS = ("reviewer-one@example.com", "reviewer-two@example.com")
@@ -33,6 +35,8 @@ ALLOW = "cloudflare_zero_trust_access_policy.staging_allow"
 SERVICE = "cloudflare_zero_trust_access_policy.staging_service"
 SERVICE_TOKEN = "cloudflare_zero_trust_access_service_token.staging"
 
+# The service token's credentials, as the website's CI reads them from the environment.
+ACCESS_SECRETS = {"client_id": "CF_ACCESS_CLIENT_ID", "client_secret": "CF_ACCESS_CLIENT_SECRET"}
 RULE = {"email": None, "everyone": None, "service_token": None, "any_valid_service_token": None, "group": None}
 ACCESS_SCHEMAS = {
     "cloudflare_zero_trust_access_application": {"block": {"attributes": {
@@ -100,6 +104,9 @@ STAGING_CONFIGURATION = {
     "github_actions_environment_secret.staging_cloudflare_api_token": {
         "repository": STAGING_ENVIRONMENT, "environment": STAGING_ENVIRONMENT,
         **constant("secret_name", "value_encrypted", "key_id")},
+    **{f"github_actions_environment_secret.staging_access_{attribute}": {
+        "repository": STAGING_ENVIRONMENT, "environment": STAGING_ENVIRONMENT, **constant("secret_name"),
+        "value": references(f"{SERVICE_TOKEN}.{attribute}")} for attribute in ("client_id", "client_secret")},
     SERVICE_TOKEN: constant("zone_id", "name"),
     ALLOW: {**constant("account_id", "name", "decision"), "include": {"references": ["var.access_emails"]}},
     SERVICE: {**constant("account_id", "name", "decision"), "include": references(f"{SERVICE_TOKEN}.id")},
@@ -134,7 +141,7 @@ def staging_resources():
     """Every resource the non-production deployment adds, as its registration PR creates them."""
     return [
         resource("cloudflare_pages_project.staging", ["create"], None,
-                 {"account_id": ACCOUNT, "name": PROJECT, "production_branch": ENVIRONMENT, "source": None},
+                 {"account_id": ACCOUNT, "name": PROJECT, "production_branch": BRANCH, "source": None},
                  {"id": True, "subdomain": True, "created_on": True, "domains": True, "build_config": True,
                   "deployment_configs": True}),
         resource("cloudflare_dns_record.staging", ["create"], None,
@@ -154,7 +161,7 @@ def staging_resources():
                   "deployment_branch_policy": [{"protected_branches": False, "custom_branch_policies": True}]},
                  {"id": True, "repository_id": True}),
         resource("github_repository_environment_deployment_policy.staging", ["create"], None,
-                 {"repository": REPOSITORY, "environment": ENVIRONMENT, "branch_pattern": ENVIRONMENT,
+                 {"repository": REPOSITORY, "environment": ENVIRONMENT, "branch_pattern": BRANCH,
                   "tag_pattern": None},
                  {"id": True, "policy_id": True, "repository_id": True}),
         resource("github_actions_environment_secret.staging_cloudflare_account_id", ["create"], None,
@@ -167,6 +174,12 @@ def staging_resources():
                  {"id": True, "created_at": True, "updated_at": True, "remote_updated_at": True,
                   "repository_id": True},
                  after_sensitive=SECRET_MASK),
+        *(resource(f"github_actions_environment_secret.staging_access_{attribute}", ["create"], None,
+                   {**secret_values(name), "environment": ENVIRONMENT},
+                   {"id": True, "key_id": True, "value": True, "created_at": True, "updated_at": True,
+                    "remote_updated_at": True, "repository_id": True},
+                   after_sensitive=SECRET_MASK)
+          for attribute, name in ACCESS_SECRETS.items()),
         resource(SERVICE_TOKEN, ["create"], None, token_values(),
                  {"id": True, "client_id": True, "client_secret": True, "client_secret_version": True,
                   "duration": True, "enabled": True, "expires_at": True, "leak_report_url": True,
@@ -293,6 +306,18 @@ class StagingPreviewTest(unittest.TestCase):
         self.assertIn("| client_secret | _sensitive_ | _sensitive (changed)_ |", self.render(data))
 
 
+    def test_the_access_credential_secrets_show_the_token_attribute_they_wait_for(self):
+        output = self.render(staging_plan())
+        for attribute, name in ACCESS_SECRETS.items():
+            with self.subTest(name):
+                secret = self.section(output, f"github_actions_environment_secret.staging_access_{attribute}")
+                self.assertIn(f"| secret_name | — | {code(name)} |", secret)
+                self.assertIn(
+                    "| value | — | _sensitive (known after apply)_ ← <code>cloudflare&#95;zero&#95;trust&#95;access&#95;"
+                    f"service&#95;token.staging.{attribute.replace('_', '&#95;')}</code> |", secret,
+                )
+
+
 class StagingPolicyTest(unittest.TestCase):
     def setUp(self):
         registered_stacks(self, {**REGISTRY, WEBSITE_STACK: WEBSITE_ENTRY})
@@ -383,6 +408,29 @@ class StagingPolicyTest(unittest.TestCase):
         for name, data in cases.items():
             with self.subTest(name):
                 self.assertEqual(self.policy(data), "blocked")
+
+    def test_only_the_access_credential_secrets_may_wait_for_the_service_token(self):
+        from plan_fingerprint import PreviewError
+
+        cases = {}
+
+        def case(label, attribute, **after):
+            data = staging_plan()
+            change(data, f"github_actions_environment_secret.staging_access_{attribute}")["change"]["after"].update(after)
+            cases[label] = data
+
+        case("the client ID in another secret name", "client_id", secret_name="OTHER")
+        case("the secret under the client ID's name", "client_secret", secret_name="CF_ACCESS_CLIENT_ID")
+        case("the secret in the production environment", "client_secret", environment="production")
+        other = staging_plan()
+        configured(other, "github_actions_environment_secret.staging_access_client_id")["expressions"]["value"] = (
+            references(f"{SERVICE_TOKEN}.client_secret"))
+        cases["the client ID's secret holding the client secret"] = other
+        for label, data in cases.items():
+            with self.subTest(label):
+                self.assertEqual(self.policy(data), "blocked")
+                with self.assertRaisesRegex(PreviewError, "unknown material values"):
+                    self.fingerprint(data)
 
     def test_a_policy_attached_to_another_application_is_blocked(self):
         for policy in (ALLOW, SERVICE):

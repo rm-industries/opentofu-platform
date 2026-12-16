@@ -252,16 +252,28 @@ class StacksTest(unittest.TestCase):
         self.assertNotIn(f"{root}/staging.tf", generate(website=True))
         files = generate({**OTHER, "website_staging": {"host": "preview", "environment": "staging"}}, website=True)
         staging = files[f"{root}/staging.tf"]
-        for line in ('name              = "quux-garden-preview"', 'environment = "staging"',
-                     'branch_pattern = "staging"', 'name    = "preview.${local.website_domain}"',
+        # The environment deploys only from the branch, which defaults to the host.
+        for line in ('name              = "quux-garden-preview"', 'production_branch = "preview"',
+                     'environment = "staging"', 'branch_pattern = "preview"', 'name    = "preview.${local.website_domain}"',
                      'type             = "self_hosted"', 'domain           = "preview.${local.website_domain}"',
                      'decision   = "allow"', 'decision   = "non_identity"',
                      "gh secret set CLOUDFLARE_API_TOKEN --no-store --env staging --repo "
                      "quux-garden/quux-garden.github.io"):
             self.assertIn(line, staging)
+        for name, attribute in (("CF_ACCESS_CLIENT_ID", "client_id"), ("CF_ACCESS_CLIENT_SECRET", "client_secret")):
+            secret = re.search(rf'secret_name = "{name}"\n(.*?)\n\}}', staging, re.S)
+            self.assertIsNotNone(secret, name)
+            self.assertIn(f"value       = cloudflare_zero_trust_access_service_token.staging.{attribute}", secret[1])
         emails = re.search(r'variable "access_emails" \{(.*?)\n\}', staging, re.S)[1]
         self.assertRegex(emails, r"\n\s*sensitive\s*=\s*true\n")
         self.assertIn("preview.quuxgarden.net", files["README.md"])
+
+    def test_the_non_production_website_deploys_from_the_manifests_branch(self):
+        files = generate({**OTHER, "website_staging": {"host": "preview", "branch": "next"}}, website=True)
+        staging = files["stacks/website/quuxgarden.net/staging.tf"]
+        self.assertIn('production_branch = "next"', staging)
+        self.assertIn('branch_pattern = "next"', staging)
+        self.assertIn("deployed from the `next` branch", files["README.md"])
 
     def test_the_organization_stack_names_the_organization_from_the_manifest(self):
         organization = generate()["stacks/github/organization/organization.tf"]
@@ -323,6 +335,14 @@ class StackGuardsTest(GeneratedRepository):
             "local.staging_cloudflare_api_token_key_id\n", 'value = "fixture"\n')
         with self.subTest("a plain value in the non-production environment"):
             self.assertRefused(staging)
+        for value in ('"fixture"', "cloudflare_zero_trust_access_service_token.staging.id",
+                      "var.access_emails[0]"):
+            with self.subTest(access_credential=value):
+                files = generate({**OTHER, "website_staging": {"host": "preview"}}, website=True)
+                files[f"{self.WEBSITE}/staging.tf"] = files[f"{self.WEBSITE}/staging.tf"].replace(
+                    "value       = cloudflare_zero_trust_access_service_token.staging.client_secret",
+                    f"value       = {value}")
+                self.assertRefused(files)
 
     def test_the_guards_refuse_a_cloudflare_token_anywhere_in_the_repository(self):
         token = 'resource "cloudflare_account_token" "deploy" {\n  account_id = "fixture"\n  name       = "fixture"\n}\n'

@@ -115,7 +115,7 @@ class ValidateTest(unittest.TestCase):
         for staging, error in (
             ("dev", "website_staging: must be an object"),
             ({}, "website_staging.host: required"),
-            ({"host": "dev", "branch": "dev"}, "website_staging.branch: unknown field"),
+            ({"host": "dev", "ref": "dev"}, "website_staging.ref: unknown field"),
             ({"host": "dev.example.com"}, "website_staging.host: must be one DNS label other than www, such as dev"),
             ({"host": "www"}, "website_staging.host: must be one DNS label other than www, such as dev"),
             ({"host": "dev", "pages_project": "Dev Site"},
@@ -126,6 +126,9 @@ class ValidateTest(unittest.TestCase):
              "website_staging.environment: must be a GitHub environment name other than production"),
             ({"host": "dev", "environment": ""},
              "website_staging.environment: must be a GitHub environment name other than production"),
+            ({"host": "dev", "branch": "main"}, "website_staging.branch: must be a Git branch name other than main"),
+            ({"host": "dev", "branch": "a..b"}, "website_staging.branch: must be a Git branch name other than main"),
+            ({"host": "dev", "branch": "-dev"}, "website_staging.branch: must be a Git branch name other than main"),
         ):
             with self.subTest(staging=staging):
                 self.assertEqual(client_manifest.validate({**minimal(), "website_staging": staging}), [error])
@@ -191,10 +194,10 @@ class ResolveTest(unittest.TestCase):
         manifest = {**minimal(), "pages_project": "example-site", "website_staging": {"host": "dev"}}
         resolved = client_manifest.resolve(manifest)
         self.assertEqual(resolved["website_staging"],
-                         {"host": "dev", "pages_project": "example-site-dev", "environment": "dev"})
+                         {"host": "dev", "pages_project": "example-site-dev", "environment": "dev", "branch": "dev"})
         self.assertEqual(client_manifest.resolve(resolved), resolved)
         manifest["website_staging"] = {"host": "preview", "pages_project": "example-preview",
-                                       "environment": "staging"}
+                                       "environment": "staging", "branch": "release/next"}
         self.assertEqual(client_manifest.resolve(manifest)["website_staging"], manifest["website_staging"])
 
     def test_any_name_can_be_overridden(self):
