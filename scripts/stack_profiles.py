@@ -61,11 +61,6 @@ def client_config():
             "pages_project": website.get("pages_project"), "staging": staging}
 
 
-def staging():
-    """The non-production deployment, or None."""
-    return client_config()["staging"]
-
-
 def staging_host():
     """The non-production deployment's host, <host>.<zone>, or None."""
     config = client_config()
@@ -168,7 +163,7 @@ ACCESS_POLICY = "cloudflare_zero_trust_access_policy"
 ACCESS_DECISIONS = {"allow": "email", "non_identity": "service_token"}
 
 
-def set_keys(value):
+def present_keys(value):
     return {key for key, item in value.items() if item is not None} if isinstance(value, dict) else None
 
 
@@ -177,7 +172,7 @@ def access_policy_rules(values, plan):
     kind = ACCESS_DECISIONS.get(values.get("decision"))
     include = values.get("include")
     return kind is not None and set_to_variable(values, "account_id", plan, "cloudflare_account_id") and (
-        isinstance(include, list) and include and all(set_keys(rule) == {kind} for rule in include)
+        isinstance(include, list) and include and all(present_keys(rule) == {kind} for rule in include)
     )
 
 
@@ -197,7 +192,7 @@ def root_changes(plan, resource_type):
             if item.get("type") == resource_type and item.get("mode") == "managed" and not item.get("module_address")]
 
 
-def sides(item):
+def change_sides(item):
     change = item["change"]
     return [values for values in (change.get("before"), change.get("after")) if values is not None]
 
@@ -214,12 +209,12 @@ def application_policies(values, plan, address):
     if not (
         matches and not references - named - {match[0] for match in matches}
         and isinstance(policies, list) and len(policies) == len(named)
-        and all(set_keys(policy) is not None and set_keys(policy) <= {"id", "precedence"} for policy in policies)
+        and all(present_keys(policy) is not None and present_keys(policy) <= {"id", "precedence"} for policy in policies)
     ):
         return False
     found = {item["address"]: item for item in root_changes(plan, ACCESS_POLICY)}
     return named <= set(found) and all(
-        access_policy_rules(side, plan) for name in named for side in sides(found[name])
+        access_policy_rules(side, plan) for name in named for side in change_sides(found[name])
     )
 
 
@@ -250,7 +245,7 @@ def access_policy(values, plan, address=None):
     users = [item for item in root_changes(plan, ACCESS_APPLICATION)
              if f"{address}.id" in (configured_references(plan, item["address"], "policies") or set())]
     return bool(users) and all(
-        access_application(side, plan, item["address"]) for item in users for side in sides(item)
+        access_application(side, plan, item["address"]) for item in users for side in change_sides(item)
     )
 
 
@@ -283,8 +278,9 @@ HOSTING_OWNED = (
 # A field whose value is unknown until apply because the configuration sets it to one attribute of a resource
 # this plan creates, or with `many`, to that attribute of one or more such resources. `target` picks the exact
 # resource by its planned values.
-UnknownBinding = namedtuple("UnknownBinding", "type provider target field source_type source_attribute many")
-UnknownBinding.__new__.__defaults__ = (False,)
+UnknownBinding = namedtuple(
+    "UnknownBinding", "type provider target field source_type source_attribute many", defaults=(False,),
+)
 CLOUDFLARE_PROVIDER = "registry.opentofu.org/cloudflare/cloudflare"
 
 HOSTING_UNKNOWN_BINDINGS = (

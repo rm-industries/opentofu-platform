@@ -225,7 +225,7 @@ A client repository describes itself in `opentofu-client.json`, beside its stack
 | `website.pages_project` | `website-hosting` | The Cloudflare Pages project and its custom domains. |
 | `website.staging` | `website-hosting` | Optional: a non-production website behind zone-level Cloudflare Access (below). `pages_project` is a second Pages project, other than `website.pages_project`. `environment` is the repository's GitHub environment for it, other than `production`. `host` is one DNS label other than `www`, such as `dev`: the site is `<host>.<zone>`. All three are required. |
 
-Every field is optional. When a field is missing, or the file is, no profile owns the resources that field names, so their plans are blocked. A field of the wrong type is an error.
+Every field is optional. When a field is missing, or the file is, no profile owns the resources that field names, so their plans are blocked. A field of the wrong type is an error. The `github-repositories` profile doesn't read the file. Its values come from the [client manifest](#client-manifest), which stays in the operator's private repository.
 
 ### Non-production website
 
@@ -247,7 +247,7 @@ The generator writes this as `staging.tf` from the manifest's `website_staging`.
 - **The email list.** Set `TF_VAR_access_emails`, a JSON list such as `["reviewer@example.com"]`, in both 1Password Environments. The plan fails without it.
 - **The deploy token.** Seal the website deploy token for the new environment into the `staging_cloudflare_api_token_*` locals, as for `production`.
 
-Access gates only `<host>.<zone>`. The project's own `pages.dev` address isn't on the zone, so the gate doesn't cover it. The `github-repositories` profile doesn't read the file. Its values come from the [client manifest](#client-manifest), which stays in the operator's private repository.
+Access gates only `<host>.<zone>`. The project's own `pages.dev` address isn't on the zone, so the gate doesn't cover it.
 
 ## Client manifest
 
