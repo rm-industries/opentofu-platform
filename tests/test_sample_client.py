@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import registry_fixture  # noqa: F401  Puts the CI modules on the import path.
 from test_organization_settings import ENABLED, SETTINGS, organization_plan
@@ -135,6 +136,22 @@ class SampleClientPlanTest(SampleClientHarness):
         self.assertIn("Stack ID `example-website` · Plan run ID `7001`", summary)
         self.assertNotIn(ACCOUNT_SECRET, summary)
         self.assertNotIn(BILLING_EMAIL, summary)
+
+    def test_state_backend_is_independent_of_the_github_provider(self):
+        variables = ENVIRONMENTS["tofu-plan"]["vars"]
+        for backend, endpoint, region in (("R2", "https://fixture-account.r2.cloudflarestorage.com", "auto"),
+                                          ("B2", "https://s3.example.com", "us-west-004")):
+            with self.subTest(backend=backend), patch.dict(variables):
+                if backend == "B2":
+                    del variables["R2_STATE_ENDPOINT"], variables["R2_STATE_REGION"]
+                    variables.update(B2_STATE_ENDPOINT=endpoint, B2_STATE_REGION=region)
+                harness, _ = self.plan("github-repositories")
+                [plan] = [entry for entry in harness.log("tofu") if entry["command"] == "plan"]
+                self.assertEqual((plan["state_endpoint"], plan["state_region"]), (endpoint, region))
+                config = (Path(plan["stack"]) / "versions.tf").read_text()
+                self.assertRegex(config, r'key\s+= "github/repositories/terraform.tfstate"')
+                self.assertRegex(config, r'passphrase\s+= var.shared_state_passphrase')
+                self.assertRegex(config, r'state\s*\{[^}]*enforced\s+= true')
 
     def test_one_stack_can_be_selected(self):
         harness, outputs = self.plan("example-website")

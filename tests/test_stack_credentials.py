@@ -196,6 +196,20 @@ class StackCredentialsTest(unittest.TestCase):
                 if name.startswith("TF_VAR_"):
                     self.assertIn(name, result.stderr)
 
+    def test_b2_rejects_ambiguous_incomplete_or_insecure_settings(self):
+        settings = {"B2_STATE_ENDPOINT": "https://s3.example.com", "B2_STATE_REGION": "us-west-004",
+                    "R2_STATE_ENDPOINT": None, "R2_STATE_REGION": None}
+        for override, reason in (({}, "B2_STATE_ACCESS_KEY_ID"),
+                                 ({"B2_STATE_REGION": None}, "B2_STATE_REGION"),
+                                 ({"B2_STATE_ENDPOINT": None}, "B2_STATE_ENDPOINT"),
+                                 ({"B2_STATE_ENDPOINT": "http://s3.example.com"}, "HTTPS"),
+                                 ({"R2_STATE_ENDPOINT": STATE["AWS_ENDPOINT_URL_S3"]}, "only one")):
+            with self.subTest(override=override):
+                result, seen = self.load("cloudflare-zone", "read", **{**settings, **override})
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(reason, result.stderr)
+                self.assertEqual(seen, {})
+
     def test_state_region_other_than_auto_is_rejected(self):
         for region in ("us-east-1", "AUTO", "auto "):
             with self.subTest(region=region):

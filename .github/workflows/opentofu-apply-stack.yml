@@ -133,6 +133,8 @@ jobs:
       - name: Apply the saved plan or verify Deploy credentials
         env:
           GH_TOKEN: ${{ github.token }}
+          B2_STATE_ENDPOINT: ${{ vars.B2_STATE_ENDPOINT }}
+          B2_STATE_REGION: ${{ vars.B2_STATE_REGION }}
           R2_STATE_ENDPOINT: ${{ vars.R2_STATE_ENDPOINT }}
           R2_STATE_REGION: ${{ vars.R2_STATE_REGION }}
           TF_VAR_cloudflare_account_id: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
@@ -188,6 +190,8 @@ jobs:
           version: '2.42.0'
       - name: Verify zero changes with a fresh read-only plan
         env:
+          B2_STATE_ENDPOINT: ${{ vars.B2_STATE_ENDPOINT }}
+          B2_STATE_REGION: ${{ vars.B2_STATE_REGION }}
           R2_STATE_ENDPOINT: ${{ vars.R2_STATE_ENDPOINT }}
           R2_STATE_REGION: ${{ vars.R2_STATE_REGION }}
           TF_VAR_cloudflare_account_id: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}

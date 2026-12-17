@@ -116,6 +116,8 @@ jobs:
       - name: Generate an encrypted saved plan and sanitized summary
         id: plan
         env:
+          B2_STATE_ENDPOINT: ${{ vars.B2_STATE_ENDPOINT }}
+          B2_STATE_REGION: ${{ vars.B2_STATE_REGION }}
           R2_STATE_ENDPOINT: ${{ vars.R2_STATE_ENDPOINT }}
           R2_STATE_REGION: ${{ vars.R2_STATE_REGION }}
           TF_VAR_cloudflare_account_id: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}

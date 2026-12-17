@@ -8,7 +8,7 @@
 # way CI loads them: `op run --environment` starts the platform's credential loader, which runs the private plan,
 # and only the sanitized rendering is printed. Nothing is read from an env file or sourced as shell.
 #
-# The plan GitHub environment's non-secret variables (R2_STATE_ENDPOINT, TF_VAR_cloudflare_account_id,
+# The plan GitHub environment's non-secret variables (state endpoint and region, TF_VAR_cloudflare_account_id,
 # TF_VAR_cloudflare_zone_id and ORGANIZATION_BILLING_EMAIL) come from this shell when exported, and otherwise from
 # the client repository's `tofu-plan` GitHub environment through `gh`. The repository is OPENTOFU_CLIENT_REPOSITORY
 # (owner/name) or the one `gh repo view` finds in the client checkout.
@@ -108,9 +108,15 @@ credential_profile=$(sed -n 's/^credential_profile=//p' "$private_dir/stack")
 
 # The plan GitHub environment's non-secret variables, as NAME_HERE:NAME_ON_GITHUB.
 plan_variables=(
-  R2_STATE_ENDPOINT:R2_STATE_ENDPOINT TF_VAR_cloudflare_account_id:CLOUDFLARE_ACCOUNT_ID
+  TF_VAR_cloudflare_account_id:CLOUDFLARE_ACCOUNT_ID
   TF_VAR_cloudflare_zone_id:CLOUDFLARE_ZONE_ID ORGANIZATION_BILLING_EMAIL:ORGANIZATION_BILLING_EMAIL
 )
+if [[ -z "${R2_STATE_ENDPOINT:-}" && -z "${B2_STATE_ENDPOINT:-}" ]]; then
+  plan_variables+=(R2_STATE_ENDPOINT:R2_STATE_ENDPOINT B2_STATE_ENDPOINT:B2_STATE_ENDPOINT)
+fi
+if [[ -z "${R2_STATE_ENDPOINT:-}" ]]; then
+  plan_variables+=(B2_STATE_REGION:B2_STATE_REGION)
+fi
 missing=()
 for pair in "${plan_variables[@]}"; do
   name=${pair%%:*}
@@ -142,7 +148,8 @@ fi
 # The loader accepts only a 1Password source. A local run is one: op run loads the same Environment CI reads.
 export R2_STATE_REGION="${R2_STATE_REGION:-auto}"
 # CI's loader receives only the loaded Environment's values.
-unset OP_SERVICE_ACCOUNT_TOKEN R2_STATE_ACCESS_KEY_ID R2_STATE_SECRET_ACCESS_KEY TOFU_STATE_PASSPHRASE \
+unset OP_SERVICE_ACCOUNT_TOKEN B2_STATE_ACCESS_KEY_ID B2_STATE_SECRET_ACCESS_KEY \
+  R2_STATE_ACCESS_KEY_ID R2_STATE_SECRET_ACCESS_KEY TOFU_STATE_PASSPHRASE \
   CLOUDFLARE_API_TOKEN GITHUB_APP_ID GITHUB_APP_INSTALLATION_ID GITHUB_APP_PRIVATE_KEY_PEM
 
 # The marker that lets the internal stages run.

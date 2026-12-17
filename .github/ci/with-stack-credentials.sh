@@ -34,6 +34,7 @@ profile=${CREDENTIAL_PROFILE:-}
 
 # Values each 1Password Environment supplies, and the variables derived from them.
 environment_values=(
+  B2_STATE_ACCESS_KEY_ID B2_STATE_SECRET_ACCESS_KEY
   R2_STATE_ACCESS_KEY_ID R2_STATE_SECRET_ACCESS_KEY TOFU_STATE_PASSPHRASE CLOUDFLARE_API_TOKEN
   GITHUB_APP_ID GITHUB_APP_INSTALLATION_ID GITHUB_APP_PRIVATE_KEY_PEM
 )
@@ -44,25 +45,36 @@ derived_values=(
   GH_TOKEN GITHUB_TOKEN
 )
 
-# R2 accepts only the region auto; anything else is a misconfigured variable.
-require_auto_region() {
-  require R2_STATE_REGION
+if [[ -n "${B2_STATE_ENDPOINT:-}" || -n "${B2_STATE_REGION:-}" ]]; then
+  require B2_STATE_ENDPOINT B2_STATE_REGION
+  [[ -z "${R2_STATE_ENDPOINT:-}" ]] || fail 'Configure only one state endpoint.'
+  [[ "$B2_STATE_ENDPOINT" =~ ^https://[A-Za-z0-9.-]+/?$ ]] || fail 'B2_STATE_ENDPOINT must be an HTTPS endpoint.'
+  [[ "$B2_STATE_REGION" =~ ^[a-z0-9]+(-[a-z0-9]+)+$ ]] || fail 'Expected a B2_STATE_REGION such as us-west-004.'
+  backend=B2
+else
+  require R2_STATE_ENDPOINT R2_STATE_REGION
   [[ "$R2_STATE_REGION" == auto ]] || fail 'R2_STATE_REGION must be auto for Cloudflare R2.'
-}
+  backend=R2
+fi
 
 if [[ "$loaded" == false ]]; then
-  require OP_SERVICE_ACCOUNT_TOKEN OP_ENVIRONMENT_ID R2_STATE_ENDPOINT
-  require_auto_region
+  require OP_SERVICE_ACCOUNT_TOKEN OP_ENVIRONMENT_ID
   unset "${environment_values[@]}" "${derived_values[@]}"
   exec op run --environment "$OP_ENVIRONMENT_ID" -- bash "$0" loaded "$@"
 fi
 shift
 unset OP_SERVICE_ACCOUNT_TOKEN GH_TOKEN GITHUB_TOKEN
 
-require R2_STATE_ENDPOINT R2_STATE_ACCESS_KEY_ID R2_STATE_SECRET_ACCESS_KEY TOFU_STATE_PASSPHRASE
-require_auto_region
-export AWS_ENDPOINT_URL_S3="$R2_STATE_ENDPOINT" AWS_REGION=auto
-export AWS_ACCESS_KEY_ID="$R2_STATE_ACCESS_KEY_ID" AWS_SECRET_ACCESS_KEY="$R2_STATE_SECRET_ACCESS_KEY"
+require TOFU_STATE_PASSPHRASE
+if [[ "$backend" == B2 ]]; then
+  require B2_STATE_ACCESS_KEY_ID B2_STATE_SECRET_ACCESS_KEY
+  export AWS_ENDPOINT_URL_S3="$B2_STATE_ENDPOINT" AWS_REGION="$B2_STATE_REGION"
+  export AWS_ACCESS_KEY_ID="$B2_STATE_ACCESS_KEY_ID" AWS_SECRET_ACCESS_KEY="$B2_STATE_SECRET_ACCESS_KEY"
+else
+  require R2_STATE_ACCESS_KEY_ID R2_STATE_SECRET_ACCESS_KEY
+  export AWS_ENDPOINT_URL_S3="$R2_STATE_ENDPOINT" AWS_REGION=auto
+  export AWS_ACCESS_KEY_ID="$R2_STATE_ACCESS_KEY_ID" AWS_SECRET_ACCESS_KEY="$R2_STATE_SECRET_ACCESS_KEY"
+fi
 export TF_VAR_shared_state_passphrase="$TOFU_STATE_PASSPHRASE"
 
 load_github_app() {
@@ -100,6 +112,7 @@ else
 fi
 unset ORGANIZATION_BILLING_EMAIL
 
+unset B2_STATE_ACCESS_KEY_ID B2_STATE_SECRET_ACCESS_KEY
 unset R2_STATE_ACCESS_KEY_ID R2_STATE_SECRET_ACCESS_KEY TOFU_STATE_PASSPHRASE
 unset GITHUB_APP_ID GITHUB_APP_INSTALLATION_ID GITHUB_APP_PRIVATE_KEY_PEM
 exec "$@"
