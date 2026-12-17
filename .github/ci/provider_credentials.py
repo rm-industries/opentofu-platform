@@ -80,7 +80,21 @@ def run(wrapper, *args):
     onepassword(json.dumps(metadata), json.dumps(variables), wrapper, *args)
 
 
-def execute(env, mapping, values, wrapper, args, preset_keys=()):
+def local(profile, environment, ready, *command):
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from stacks import load_profiles
+
+    mapping = load_profiles()[profile].get("variables")
+    if mapping is not None:
+        for source in mapping.values():
+            os.environ.pop(source, None)
+        metadata = {key: os.environ[key] for key in (*WORKFLOW, "LOCAL_PLAN_STAGE") if key in os.environ}
+        command = (sys.executable, "-I", "-S", str(Path(__file__).resolve()), "local-loaded", ready,
+                   json.dumps(metadata), json.dumps(mapping), *command)
+    os.execvp("op", ["op", "run", "--environment", environment, "--", *command])
+
+
+def mapped_environment(env, mapping, values, preset_keys=()):
     for destination, source in mapping.items():
         if not values.get(source):
             sys.exit("Missing mapped provider credential.")
@@ -90,11 +104,22 @@ def execute(env, mapping, values, wrapper, args, preset_keys=()):
     for key in (*preset_keys, *state):
         if key in values:
             env[key] = values[key]
+    return env
+
+
+def execute(env, mapping, values, wrapper, args, preset_keys=()):
+    env = mapped_environment(env, mapping, values, preset_keys)
     os.execvpe("bash", ["bash", wrapper, "loaded" if preset_keys else "mapped", *args], env)
 
 
 if __name__ == "__main__":
-    if sys.argv[1] == "loaded":
+    if sys.argv[1] == "local":
+        local(*sys.argv[2:])
+    elif sys.argv[1] == "local-loaded":
+        Path(sys.argv[2]).touch()
+        env = mapped_environment(json.loads(sys.argv[3]), json.loads(sys.argv[4]), os.environ)
+        os.execvpe(sys.argv[5], sys.argv[5:], env)
+    elif sys.argv[1] == "loaded":
         print("opentofu-credentials-loaded", file=sys.stderr, flush=True)
         if sys.argv[2] == "preset":
             os.execvp("bash", ["bash", sys.argv[3], "loaded", *sys.argv[4:]])

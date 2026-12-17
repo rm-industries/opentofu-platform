@@ -10,7 +10,7 @@
 #
 # The plan GitHub environment's non-secret variables (state endpoint and region, TF_VAR_cloudflare_account_id,
 # TF_VAR_cloudflare_zone_id and ORGANIZATION_BILLING_EMAIL) come from this shell when exported, and otherwise from
-# the client repository's `tofu-plan` GitHub environment through `gh`. The repository is OPENTOFU_CLIENT_REPOSITORY
+# the selected profile's plan GitHub environment through `gh`. The repository is OPENTOFU_CLIENT_REPOSITORY
 # (owner/name) or the one `gh repo view` finds in the client checkout.
 #
 # 1Password must answer within LOCAL_PLAN_OP_TIMEOUT seconds (default 45). A locked app or a missing sign-in
@@ -51,7 +51,12 @@ case "${1:-}" in
     internal_stage "$@"
     # 1Password answered and loaded the Environment. The watchdog stops timing here.
     : > "$private_dir/ready"
-    exec "${clean_bash[@]}" "$platform/.github/ci/with-stack-credentials.sh" loaded read \
+    stage=loaded
+    case "$CREDENTIAL_PROFILE" in
+      cloudflare-zone|website-hosting|github-repositories) ;;
+      *) stage=mapped ;;
+    esac
+    exec "${clean_bash[@]}" "$platform/.github/ci/with-stack-credentials.sh" "$stage" read \
       "${clean_bash[@]}" "$script" --plan "$@"
     ;;
   --plan)
@@ -107,10 +112,17 @@ stack_root=$(sed -n 's/^root=//p' "$private_dir/stack")
 credential_profile=$(sed -n 's/^credential_profile=//p' "$private_dir/stack")
 
 # The plan GitHub environment's non-secret variables, as NAME_HERE:NAME_ON_GITHUB.
-plan_variables=(
-  TF_VAR_cloudflare_account_id:CLOUDFLARE_ACCOUNT_ID
-  TF_VAR_cloudflare_zone_id:CLOUDFLARE_ZONE_ID ORGANIZATION_BILLING_EMAIL:ORGANIZATION_BILLING_EMAIL
-)
+plan_environment=$(sed -n 's/^plan_environment=//p' "$private_dir/stack")
+plan_variables=()
+case "$credential_profile" in
+  website-hosting) plan_variables+=(TF_VAR_cloudflare_account_id:CLOUDFLARE_ACCOUNT_ID TF_VAR_cloudflare_zone_id:CLOUDFLARE_ZONE_ID) ;;
+  cloudflare-zone) plan_variables+=(TF_VAR_cloudflare_zone_id:CLOUDFLARE_ZONE_ID) ;;
+  github-repositories)
+    if [[ "$stack_id" == github-organization ]]; then
+      plan_variables+=(ORGANIZATION_BILLING_EMAIL:ORGANIZATION_BILLING_EMAIL)
+    fi
+    ;;
+esac
 if [[ -z "${R2_STATE_ENDPOINT:-}" && -z "${B2_STATE_ENDPOINT:-}" ]]; then
   plan_variables+=(R2_STATE_ENDPOINT:R2_STATE_ENDPOINT B2_STATE_ENDPOINT:B2_STATE_ENDPOINT)
 fi
@@ -124,14 +136,14 @@ for pair in "${plan_variables[@]}"; do
 done
 if (( ${#missing[@]} )); then
   names=$(printf '%s, ' "${missing[@]%%:*}")
-  unavailable="Could not read the tofu-plan GitHub environment's variables for the client repository with gh, so ${names%, } are not set. Export them, or run gh auth login and check that the client repository (OPENTOFU_CLIENT_REPOSITORY, or the checkout's GitHub remote) has a tofu-plan environment."
+  unavailable="Could not read the $plan_environment GitHub environment's variables for the client repository with gh, so ${names%, } are not set. Export them, or run gh auth login and check that the client repository (OPENTOFU_CLIENT_REPOSITORY, or the checkout's GitHub remote) has a $plan_environment environment."
   repository=${OPENTOFU_CLIENT_REPOSITORY:-}
   if [[ -z "$repository" ]]; then
     repository=$(cd "$client" && gh repo view --json nameWithOwner --jq .nameWithOwner 2> /dev/null) ||
       fail "$unavailable"
   fi
   [[ "$repository" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || fail "$unavailable"
-  gh api "repos/$repository/environments/tofu-plan/variables?per_page=30" --paginate --slurp \
+  gh api "repos/$repository/environments/$plan_environment/variables?per_page=30" --paginate --slurp \
     > "$private_dir/variables.json" 2> /dev/null || fail "$unavailable"
   for pair in "${missing[@]}"; do
     value=$(python3 -c '
@@ -162,7 +174,8 @@ locked="1Password is locked or not signed in, or cannot open Environment $enviro
 cd "$client"
 # Job control gives `op` its own process group, so stop() reaches everything it starts.
 set -m
-op run --environment "$environment_id" -- "${clean_bash[@]}" "$script" --loaded \
+python3 -I "$platform/.github/ci/provider_credentials.py" local "$credential_profile" "$environment_id" "$private_dir/ready" \
+  "${clean_bash[@]}" "$script" --loaded \
   "$private_dir" "$client" "$stack_id" "$stack_root" "$credential_profile" &
 pid=$!
 set +m
