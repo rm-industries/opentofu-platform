@@ -274,6 +274,31 @@ environments within a role. Plan and apply environment names must be disjoint ac
 profiles. Built-in names are reserved. A proposed new stack can use a custom profile only
 through the trusted default.
 
+Optional policy presets in `opentofu-client.json` add restrictions to any number of
+profiles. Land policy edits separately from stack changes. For example, add these keys
+alongside `credential_profiles` to restrict tokens and elevate visibility changes.
+
+```json
+{
+  "policy_presets": {
+    "restricted": {
+      "scope": {"example_token": {"account_id": ["example"]}},
+      "permissions": {"example_token": {"permissions": ["read", "list"]}},
+      "elevated": {"example_repository": ["visibility"]}
+    }
+  },
+  "profile_policies": {"example": "restricted"}
+}
+```
+
+Rules match exact resource types and top-level attributes. On every existing and planned
+side, each scope string must be listed and each permissions array must be a subset of
+the listed strings. Missing or invalid ownership values and unknown restricted fields
+block apply even with approval. Changes to elevated fields require the matching
+`/opentofu-allow-repository-risk` confirmation on a reviewed merge. Unlisted types keep
+their usual policy. Presets cannot reuse profile names, remove built-in restrictions or
+downgrade deletes and replacements.
+
 Each mapping key is a destination and its value names a required source. Use uppercase
 credential names ending in `_TOKEN`, `_KEY`, `_SECRET`, `_PASSWORD`, `_ID`, `_PEM` or
 `_PASSPHRASE`, outside reserved control and state namespaces. Destinations can also be

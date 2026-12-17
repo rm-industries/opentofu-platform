@@ -150,6 +150,7 @@ class MergeApprovalTest(unittest.TestCase):
     def test_delete_and_repository_risk_require_exact_opt_in(self):
         for command, stack in (
             ("delete", ZONE_STACK), ("repository-risk", REPOSITORIES_STACK), ("delete", WEBSITE_STACK),
+            ("delete", "example"), ("repository-risk", "example"),
         ):
             with self.subTest(command=command):
                 self.check_exact_opt_in(command, stack)

@@ -175,12 +175,16 @@ def reject_superseded(root, selected_run, selected_artifact):
 
 def check_policy(policy):
     from plan_policy import profile_settings
-    from stacks import load_stacks
+    from stacks import load_profiles, load_stacks
 
-    settings = profile_settings(load_stacks()[os.environ["STACK_ID"]]["credential_profile"])
+    profile = load_stacks()[os.environ["STACK_ID"]]["credential_profile"]
+    settings = profile_settings(profile)
+    event = os.environ["GITHUB_EVENT_NAME"]
+    # Only a reviewed push checks the preview-specific repository-risk command.
+    if policy == "repository-risk" and event == "push" and load_profiles()[profile].get("policy", {}).get("elevated"):
+        return
     if policy not in settings.apply_policies:
         raise DeploymentError(settings.unsupported_apply)
-    event = os.environ["GITHUB_EVENT_NAME"]
     if event == "push" or policy == "routine" and settings.manual_apply:
         return
     if not settings.manual_apply:
