@@ -14,7 +14,7 @@ from urllib.parse import quote
 
 from deployment import paginated, sha256
 from plan_policy import PROFILES, rollout_policy
-from stacks import ID, load_profiles, load_stacks, stack_entry
+from stacks import ID, RegistrationError, default_profile, load_profiles, load_stacks, stack_entry, validate_bindings
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 from plan_fingerprint import fingerprint, read_plan
@@ -227,18 +227,38 @@ def preview_stacks(proposed):
     """
     current = load_stacks()
     planned = dict(current)
-    if proposed is None:
-        return planned, [(f"`{REGISTRY_FILE}`", UNREADABLE_REGISTRY)]
     profiles = load_profiles()
+    default = default_profile(profiles)
+    if proposed is None:
+        if default:
+            raise PreviewError("Restore a readable opentofu-stacks.json object.")
+        return planned, [(f"`{REGISTRY_FILE}`", UNREADABLE_REGISTRY)]
+    if default and current.keys() - proposed.keys():
+        raise PreviewError("Restore existing stack bindings before adding stacks.")
     rejected, candidates = [], {}
     for name, entry in proposed.items():
-        if name in current:
+        if name in current and not default:
             continue
         try:
             # The root directory exists only in the test merge, so preview-stack.sh checks it before planning.
-            candidates[name] = stack_entry(name, entry, profiles, None)
+            stack = stack_entry(name, entry, profiles, None, default)
+            if default and set(entry) - {"root", "state_identity", "credential_profile"}:
+                raise PreviewError(f"{name}: remove unsupported stack settings.")
+            if name in current:
+                if stack != current[name]:
+                    raise PreviewError(f"{name}: restore the registered root, state and credential binding.")
+            elif default and stack["credential_profile"] != default:
+                raise PreviewError(f"{name}: omit credential_profile to inherit the approved default.")
+            else:
+                candidates[name] = stack
         except (AttributeError, KeyError, TypeError, ValueError):
+            if default:
+                raise PreviewError(f"{entry_label(name)}: check the ID, root, state_identity and credential_profile.")
             rejected.append((entry_label(name), INVALID_ENTRY))
+    if default:
+        planned.update(candidates)
+        validate_bindings(planned)
+        return planned, rejected
     for name, stack in candidates.items():
         others = [*current.values(), *(other for key, other in candidates.items() if key != name)]
         if any(stack[field] == other[field] for other in others for field in ("root", "state_identity")):
@@ -621,7 +641,7 @@ if __name__ == "__main__":
             "select": select, "targets": targets, "recheck": recheck,
             "verify-merge": verify_merge, "render": stack_preview, "publish": publish,
         }[command](*args)
-    except PreviewError as error:
+    except (PreviewError, RegistrationError) as error:
         sys.exit(str(error))
     except (KeyError, TypeError, ValueError, OSError, subprocess.CalledProcessError):
         sys.exit("OpenTofu preview failed. Inspect the workflow setup or configuration privately.")

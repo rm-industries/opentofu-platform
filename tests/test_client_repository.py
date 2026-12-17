@@ -353,6 +353,17 @@ class StackGuardsTest(GeneratedRepository):
                 files[path] = token
                 self.assertRefused(files)
 
+    def test_inherited_hosting_profile_still_requires_the_deploy_secret(self):
+        files = generate(website=True)
+        registry = json.loads(files["opentofu-stacks.json"])
+        for entry in registry.values():
+            if entry["root"] == self.WEBSITE:
+                del entry["credential_profile"]
+        files["opentofu-stacks.json"] = json.dumps(registry)
+        files["opentofu-client.json"] = json.dumps({"stack_defaults": {"credential_profile": "website-hosting"}})
+        files[f"{self.WEBSITE}/github.tf"] = self.SECRET.sub("", files[f"{self.WEBSITE}/github.tf"])
+        self.assertRefused(files)
+
     def test_the_guards_refuse_a_hosting_stack_without_the_deploy_secret(self):
         files = generate(website=True)
         files[f"{self.WEBSITE}/github.tf"] = self.SECRET.sub("", files[f"{self.WEBSITE}/github.tf"])

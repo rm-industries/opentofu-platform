@@ -231,6 +231,24 @@ A client repository describes itself in `opentofu-client.json`, beside its stack
 
 Every field is optional. When a field is missing, or the file is, no profile owns the resources that field names, so their plans are blocked. A field of the wrong type is an error. The `github-repositories` profile doesn't read the file. Its values come from the [client manifest](#client-manifest), which stays in the operator's private repository.
 
+### Registering stacks with defaults
+
+In a separate policy PR, add `"stack_defaults": {"credential_profile": "cloudflare-zone"}` to
+`opentofu-client.json`, choosing an existing profile. Then add a member like this to
+`opentofu-stacks.json` alongside the new root's infrastructure in one PR.
+
+```json
+{
+  "example-dns": {"root": "stacks/example-dns", "state_identity": "example-dns"}
+}
+```
+
+Preview uses the base branch's default. Each root and state identity must be unique. Preview rejects
+removing or rebinding existing stacks and choosing a different profile for a new stack. Existing explicit
+profiles keep their environments. Changing the default affects every implicit registration after merge.
+To preserve bindings, first pin those entries to their current profile in a separate PR. Without
+`stack_defaults`, the existing explicit-profile registry rules continue to apply.
+
 ### Non-production website
 
 With `website.staging`, the `website-hosting` profile also owns:
