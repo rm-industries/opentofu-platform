@@ -6,6 +6,7 @@ workflow's declared inputs, secrets and permissions, then runs the platform's jo
 """
 
 import base64
+import html
 import json
 import os
 from pathlib import Path
@@ -196,6 +197,38 @@ class SampleClientPlanTest(SampleClientHarness):
                 for value in values.values():
                     self.assertNotIn(value, result.stdout + result.stderr + summary.read_text())
 
+    def test_push_collects_all_plans_before_holding_unreviewed_changes(self):
+        harness = self.harness("push")
+        harness.gh_responses = {f"repos/{REPOSITORY}/branches/main": {"commit": {"sha": MAIN}}}
+        with self.assertRaisesRegex(WorkflowError, "Automatic apply held"):
+            harness.call(CALLERS / "opentofu-plan.yml", "plan", inputs={"stack_id": ""})
+        self.assertEqual([row["command"] for row in harness.log("tofu")
+                          if row["command"] in ("plan", "apply")], ["plan"] * len(STACKS))
+
+    def test_partial_failure_verifies_both_states_without_replaying_apply(self):
+        harness = self.harness("push")
+        name = "opentofu-apply-stack.yml"
+        document = load((ROOT / ".github/workflows" / name).read_text())
+        registry = json.loads((CLIENT / "opentofu-stacks.json").read_text())
+
+        def verify(stack, result):
+            inputs = {**registry[stack], "stack_id": stack, "plan_environment": "tofu-plan",
+                      "verify_credentials_only": False}
+            visible = {"platform": {"result": "success", "outputs": {
+                "repository": PLATFORM_REPOSITORY, "sha": PLATFORM_SHA}}, "apply": {"result": result}}
+            harness.job(name, document, "verify", document["jobs"]["verify"], inputs, {}, visible)
+
+        verify("github-repositories", "success")
+        with self.assertRaisesRegex(WorkflowError, "Fresh read-only verification found differences"):
+            verify("example-zone", "failure")
+        summary = (harness.root / "summary.md").read_text()
+        self.assertIn("github-repositories", summary)
+        self.assertIn("example-zone", summary)
+        self.assertIn("Operator recovery", summary)
+        self.assertIn("cloudflare_zone_dnssec.zone", html.unescape(summary))
+        self.assertEqual([row["command"] for row in harness.log("tofu")
+                          if row["command"] in ("plan", "apply")], ["plan", "plan"])
+
     def test_one_stack_can_be_selected(self):
         harness, outputs = self.plan("example-website")
         self.assertEqual(outputs["count"], "1")
@@ -212,7 +245,7 @@ class SampleClientPlanTest(SampleClientHarness):
         platform = [checkout for checkout in harness.checkouts if checkout[0] == PLATFORM_REPOSITORY]
         self.assertEqual({(ref, path) for _, ref, path in platform}, {(PLATFORM_SHA, ".opentofu-platform")})
         # The automatic apply runs only after a push.
-        self.assertIn(("opentofu-plan-stack.yml", "apply", "skipped", None), harness.jobs)
+        self.assertIn(("opentofu-plan.yml", "apply", "skipped", None), harness.jobs)
 
     def test_only_jobs_in_the_plan_environment_receive_the_token(self):
         harness, _ = self.plan()

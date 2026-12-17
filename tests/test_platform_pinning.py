@@ -130,7 +130,7 @@ class PlatformJobShapeTest(unittest.TestCase):
         self.assertEqual(called, {
             ("opentofu-apply.yml", "opentofu-apply-stack.yml"),
             ("opentofu-plan.yml", "opentofu-plan-stack.yml"),
-            ("opentofu-plan-stack.yml", "opentofu-apply-stack.yml"),
+            ("opentofu-plan.yml", "opentofu-apply-stack.yml"),
             ("opentofu-preview.yml", "opentofu-preview-pr.yml"),
         })
 

@@ -230,7 +230,7 @@ def fetch(destination, now=None):
     Path(destination, "receipt.json").write_text(json.dumps(receipt) + "\n")
 
 
-def check_mode():
+def deployment_modes():
     from stacks import client_config_path
 
     try:
@@ -247,6 +247,44 @@ def check_mode():
         mode not in modes or modes.index(mode) > modes.index(default) for mode in overrides.values()
     ):
         raise DeploymentError("Stack deployment modes may only restrict the repository default.")
+    return default, overrides
+
+
+def gate(directory):
+    """Only release the matrix after every registered stack has a reviewed result."""
+    from stacks import load_stacks
+
+    default, overrides = deployment_modes()
+    selected = []
+    held = []
+    for name, stack in load_stacks().items():
+        try:
+            result = json.loads((Path(directory) / f"{name}.json").read_text())
+            if not isinstance(result, list):
+                raise ValueError
+            policy, authorized, artifact = result
+            if not re.fullmatch(r"[1-9][0-9]*", artifact):
+                raise ValueError
+        except (OSError, TypeError, ValueError):
+            held.append(f"{name}: missing or invalid plan result")
+            continue
+        if policy == "no-changes":
+            continue
+        if policy not in ("routine", "delete", "repository-risk") or authorized != "true":
+            held.append(f"{name}: plan blocked or unmatched by review")
+        elif overrides.get(name, default) == "automatic":
+            selected.append({**stack, "artifact_id": artifact})
+        else:
+            print(f"{name}: deployment restricted to {overrides.get(name, default)}.")
+    if held:
+        raise DeploymentError("\n".join(held + ["Automatic apply held. Review fresh plans for all stacks."]))
+    with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+        print(f"count={len(selected)}", file=output)
+        print("matrix=" + json.dumps({"include": selected}), file=output)
+
+
+def check_mode():
+    default, overrides = deployment_modes()
     mode = overrides.get(os.environ["STACK_ID"], default)
     if mode == "plan-only" or mode == "manual" and os.environ["GITHUB_EVENT_NAME"] == "push":
         raise DeploymentError(f"Deployment mode is {mode}. Check the client deployment settings.")
@@ -277,7 +315,7 @@ def ready(directory):
 if __name__ == "__main__":
     try:
         command, *args = sys.argv[1:]
-        {"current-main": current_main, "record": record, "fetch": fetch, "ready": ready}[command](*args)
+        {"gate": gate, "current-main": current_main, "record": record, "fetch": fetch, "ready": ready}[command](*args)
     except DeploymentError as error:
         sys.exit(str(error))
     except (KeyError, TypeError, ValueError, OSError, subprocess.CalledProcessError, zipfile.BadZipFile):
