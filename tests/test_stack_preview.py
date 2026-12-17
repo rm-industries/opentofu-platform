@@ -791,6 +791,25 @@ class PolicyFirstPreviewTests(PreviewHarness):
         self.assertIn("land the policy change first", checked.stderr)
         self.assertIn(f"`{new_file}`", self.published_body())
 
+    def test_registration_and_client_settings_must_land_separately(self):
+        checked = self.select_with_changes(
+            "opentofu-client.json", "opentofu-stacks.json",
+            TEST_PR_REGISTRY=json.dumps({**REGISTRY, NEW_STACK: NEW_ENTRY}),
+        )
+        self.assertIn("land the policy change first", checked.stderr)
+        self.assertIn("`opentofu-stacks.json`", self.published_body())
+
+    def test_policy_first_precedes_validation_against_the_old_default(self):
+        config = self.folder / "client.json"
+        config.write_text('{"stack_defaults":{"credential_profile":"cloudflare-zone"}}')
+        proposed = {**REGISTRY, NEW_STACK: {**NEW_ENTRY, "credential_profile": "new-profile"}}
+        checked = self.select_with_changes(
+            "opentofu-client.json", ZONE_FILE, OPENTOFU_CLIENT_CONFIG=str(config),
+            TEST_PR_REGISTRY=json.dumps(proposed),
+        )
+        self.assertIn("land the policy change first", checked.stderr)
+        self.assertFalse((self.folder / "output").exists())
+
     def test_a_rename_counts_on_both_sides(self):
         checked = self.select_with_changes({"filename": WORKFLOW_FILE, "previous_filename": ZONE_FILE})
         self.assertIn("land the policy change first", checked.stderr)
@@ -863,6 +882,11 @@ class PolicyFirstPreviewTests(PreviewHarness):
         )
         self.assertIn("land the policy change first", checked.stderr)
         self.assertIn(f"`{ZONE_FILE}`", self.published_body())
+
+    def test_a_rename_without_its_original_path_fails_closed(self):
+        checked = self.select_with_changes({"filename": "notes.md", "status": "renamed"}, ZONE_FILE)
+        self.assertNotEqual(checked.returncode, 0)
+        self.assertFalse((self.folder / "output").exists())
 
     def test_an_incomplete_file_list_fails_closed(self):
         checked = self.select_with_changes(WORKFLOW_FILE, pull={"changed_files": 3001})

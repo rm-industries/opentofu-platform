@@ -219,13 +219,14 @@ def entry_label(name):
     return f"`{name}`" if isinstance(name, str) and len(name) <= 64 and re.fullmatch(ID, name) else "Malformed stack ID"
 
 
-def preview_stacks(proposed):
+def preview_stacks(proposed, current=None):
     """Return main's stacks plus valid new stacks from the test merge, and the rejected new entries.
 
     Main's registry and credential profiles are authoritative. The PR can only add IDs that main lacks.
     It can never change or remove an entry main already has.
     """
-    current = load_stacks()
+    if current is None:
+        current = load_stacks()
     planned = dict(current)
     profiles = load_profiles()
     default = default_profile(profiles)
@@ -273,7 +274,13 @@ def preview_stacks(proposed):
 def changed_files(repo, number, pull):
     """Every file the PR adds, changes, removes or renames. Fails closed when GitHub truncates the list."""
     files = paginated(f"repos/{repo}/pulls/{number}/files?per_page=100")
-    if len(files) != pull["changed_files"]:
+    paths = [file.get("filename") for file in files]
+    if (
+        len(files) != pull["changed_files"]
+        or any(not isinstance(path, str) or not path for path in paths)
+        or len(set(paths)) != len(paths)
+        or any(file.get("status") == "renamed" and not file.get("previous_filename") for file in files)
+    ):
         raise PreviewError("GitHub did not list every changed file, so the policy-first rule cannot be checked.")
     return files
 
@@ -285,7 +292,9 @@ def file_sides(file):
         sides.append((file.get("previous_filename") or file["filename"], "base"))
     if file.get("status") != "removed":
         sides.append((file["filename"], "head"))
-    return [(path, side) for path, side in sides if isinstance(path, str)]
+    if any(not isinstance(path, str) for path, _ in sides):
+        raise PreviewError("GitHub returned an unreadable path, so the policy-first rule cannot be checked.")
+    return sides
 
 
 def calls_platform(repo, path, ref):
@@ -305,8 +314,8 @@ def calls_platform(repo, path, ref):
 def policy_first_conflict(repo, files, refs, stacks, proposed):
     """The behaviour inputs and the stack configuration a PR changes, when it changes both.
 
-    Stack configuration is every root main registers, every root the test merge's registry names (accepted,
-    colliding or rejected), and the shared modules.
+    Stack configuration includes the registry, shared modules and roots named by main or the test merge,
+    including rejected entries.
     """
     roots = {stack["root"] for stack in stacks.values()}
     roots.update(
@@ -315,7 +324,7 @@ def policy_first_conflict(repo, files, refs, stacks, proposed):
     )
     prefixes = (*SHARED_CONFIGURATION, *(root.rstrip("/") + "/" for root in roots if root.strip("/")))
     paths = sorted({path for file in files for path, _ in file_sides(file)})
-    configuration = [path for path in paths if path.startswith(prefixes)]
+    configuration = [path for path in paths if path == REGISTRY_FILE or path.startswith(prefixes)]
     if not configuration:
         return None
     behaviour = {path for path in paths if path in BEHAVIOUR_INPUTS}
@@ -422,12 +431,13 @@ def select():
             mark_stale(repo, number, previous, head, base, CONFLICT if pull["mergeable"] is False else STALE_TEST_MERGE)
         return
     proposed = proposed_registry(repo, merge)
-    stacks, rejected = preview_stacks(proposed)
+    stacks = load_stacks()
     conflict = policy_first_conflict(
         repo, changed_files(repo, number, pull), {"base": base, "head": head}, stacks, proposed,
     )
     if conflict:
         block_policy_first(repo, number, previous, head, base, conflict)
+    stacks, rejected = preview_stacks(proposed, stacks)
     if not stacks and not rejected:
         # No stack is registered on main or added by this PR, so there is nothing to preview.
         return

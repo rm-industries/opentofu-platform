@@ -231,6 +231,8 @@ GIT = ["git", "-c", "user.name=Example Dev", "-c", "user.email=dev@example.com",
 class SampleClientPullRequest(SampleClientHarness):
     """A same-repository PR in a git copy of the sample client, previewed through the preview caller."""
 
+    client = CLIENT
+
     # The files the sample PR edits, relative to the client. Each gets one appended comment line.
     changes = (f"{ORGANIZATION_ROOT}/organization.tf",)
 
@@ -238,7 +240,7 @@ class SampleClientPullRequest(SampleClientHarness):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         origin = Path(directory.name, "origin")
-        shutil.copytree(CLIENT, origin)
+        shutil.copytree(self.client, origin)
 
         def git(*args):
             return subprocess.run([*GIT, "-C", str(origin), *args], check=True, capture_output=True,
@@ -249,10 +251,9 @@ class SampleClientPullRequest(SampleClientHarness):
         git("commit", "--quiet", "--message", "Main")
         self.base = git("rev-parse", "HEAD")
         git("switch", "--quiet", "--create", "change")
-        for path in self.changes:
-            with (origin / path).open("a") as config:
-                config.write("\n# The PR's change.\n")
-        git("commit", "--quiet", "--all", "--message", "Change")
+        self.edit(origin)
+        git("add", "--all")
+        git("commit", "--quiet", "--message", "Change")
         self.head = git("rev-parse", "HEAD")
         # GitHub's PR file list, from the real diff.
         self.files = [{"filename": name} for name in git("diff", "--name-only", self.base, self.head).splitlines()]
@@ -269,8 +270,14 @@ class SampleClientPullRequest(SampleClientHarness):
         self.merge, self.tree = git("rev-parse", "HEAD"), git("rev-parse", "HEAD^{tree}")
         self.origin = origin
 
+    def edit(self, origin):
+        for path in self.changes:
+            with (origin / path).open("a") as config:
+                config.write("\n# The PR's change.\n")
+
     def preview(self, head_repository_id=321, action="opened", comments=()):
         harness = self.last_harness = self.harness("pull_request_target", sha=self.base)
+        harness.client = self.client
         if getattr(self, "website_plan", None):
             harness.plans[WEBSITE_ROOT] = self.website_plan
         harness.proposed = (self.origin, self.merge)
@@ -280,7 +287,7 @@ class SampleClientPullRequest(SampleClientHarness):
             "head": {"sha": self.head, "repo": {"id": head_repository_id}}, "base": {"ref": "main", "repo": {"id": 321}},
         }
         (harness.root / "event.json").write_text(json.dumps({"action": action, "pull_request": pull, "sender": USER}))
-        registry = (CLIENT / "opentofu-stacks.json").read_bytes()
+        registry = (self.origin / "opentofu-stacks.json").read_bytes()
         harness.gh_responses = {
             f"repos/{REPOSITORY}/pulls/12": pull,
             f"repos/{REPOSITORY}/git/ref/heads/main": {"object": {"sha": self.base}},
@@ -420,6 +427,47 @@ class SampleClientPreviewTest(SampleClientPullRequest):
     def test_a_same_repository_pr_gets_no_fork_notice(self):
         harness = self.preview()
         self.assertIn(("opentofu-preview.yml", "fork-notice", "skipped", None), harness.jobs)
+
+
+class SampleClientRegistrationTest(SampleClientPullRequest):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.client = shutil.copytree(CLIENT, Path(directory.name, "client"))
+        config = self.client / "opentofu-client.json"
+        settings = json.loads(config.read_text())
+        settings["stack_defaults"] = {"credential_profile": "example"}
+        settings["credential_profiles"] = {"example": {
+            "plan_environment": "tofu-plan", "apply_environment": "tofu-apply",
+            "variables": {"EXAMPLE_TOKEN": "CLOUDFLARE_API_TOKEN"},
+        }}
+        config.write_text(json.dumps(settings))
+        super().setUp()
+
+    def edit(self, origin):
+        registry = origin / "opentofu-stacks.json"
+        stacks = json.loads(registry.read_text())
+        stacks["widgets"] = {"root": "stacks/widgets", "state_identity": "widgets"}
+        registry.write_text(json.dumps(stacks))
+        root = origin / "stacks/widgets"
+        root.mkdir()
+        (root / "main.tf").write_text(
+            'terraform {\n  required_providers {\n    example = { source = "example/example" }\n  }\n}\n'
+            'resource "example_widget" "main" {}\n'
+        )
+
+    def test_new_provider_and_registration_preview_together(self):
+        from html import unescape
+
+        widget = resource("example_widget.main", ["create"], None, {"size": "small"})
+        widget["provider_name"] = "registry.opentofu.org/example/example"
+        plan = {**repositories_plan(), "resource_changes": [widget]}
+        with patch.dict(FIXTURE_PLANS, {"stacks/widgets": lambda: plan}):
+            harness = self.preview()
+        body = unescape(harness.log("gh")[0][4])
+        self.assertIn("#### widgets · changes", body)
+        self.assertIn('**Create** <code>"example_widget.main"</code>', body)
+        self.assertEqual({entry["environment"] for entry in harness.log("op")}, {"fixture-plan-environment"})
 
 
 class SampleClientPolicyFirstTest(SampleClientPullRequest):
