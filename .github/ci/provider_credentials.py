@@ -61,17 +61,17 @@ def run(wrapper, *args):
 
     profile = os.environ.get("CREDENTIAL_PROFILE")
     github = os.environ["CREDENTIAL_SOURCE"] == "github-environment"
-    if profile in ("cloudflare-zone", "github-repositories", "website-hosting"):
+    try:
+        variables = load_profiles()[profile].get("variables")
+    except (KeyError, ValueError, OSError):
+        sys.exit("Invalid credential profile.")
+    if variables is None:
         if not github:
             onepassword("preset", wrapper, *args)
         values = github_values()
         keys = ["CLOUDFLARE_API_TOKEN", "GITHUB_APP_ID", "GITHUB_APP_INSTALLATION_ID",
                 "GITHUB_APP_PRIVATE_KEY_PEM"]
         execute(os.environ, {}, values, wrapper, args, keys)
-    try:
-        variables = load_profiles()[profile]["variables"]
-    except (KeyError, ValueError, OSError):
-        sys.exit("Invalid credential profile.")
     for source in variables.values():
         os.environ.pop(source, None)
     metadata = {key: os.environ[key] for key in WORKFLOW if key in os.environ}
@@ -85,6 +85,7 @@ def local(profile, environment, ready, *command):
     from stacks import load_profiles
 
     mapping = load_profiles()[profile].get("variables")
+    command = (*command, "mapped" if mapping is not None else "loaded")
     if mapping is not None:
         for source in mapping.values():
             os.environ.pop(source, None)

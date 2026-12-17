@@ -141,8 +141,7 @@ for actions in (["delete"], ["delete", "create"], ["create", "delete"]):
     assert json.loads((artifact / "provenance.json").read_text())["policy"] == "delete"
     assert (artifact / "plan.tfplan").read_bytes() == binary
 
-# Exercise the same masked DNS changes through a minimal registration and a custom default.
-# terraform_data also echoes its input into an unmarked output, so use the DNS projection above.
+# Render the full native plan through a custom profile.
 repository = fixture / "repository"
 (repository / "opentofu-client.json").write_text(json.dumps({
     "stack_defaults": {"credential_profile": "example"},
@@ -153,7 +152,7 @@ repository = fixture / "repository"
 (repository / "opentofu-stacks.json").write_text(json.dumps({
     "fixture-zone": {"root": "stacks/fixture", "state_identity": "fixture-state"},
 }))
-(private / "plan.json").write_bytes((private / "dns.json").read_bytes())
+(private / "plan.json").write_text(raw)
 artifact = fixture / "generic"
 summary = subprocess.check_output([*runner, str(artifact)], text=True, env=env)
 assert json.loads((artifact / "provenance.json").read_text())["policy"] == "routine"

@@ -98,7 +98,7 @@ def classify(private_directory, mode, artifact_directory=None):
 
     # A zero-change or blocked plan still records that it observed newer state.
     digest = None
-    if applicable:
+    if applicable or policy == "no-changes":
         try:
             digest = fingerprint(path, stack["state_identity"], os.environ["TF_VAR_shared_state_passphrase"], profile)
         except PreviewError:

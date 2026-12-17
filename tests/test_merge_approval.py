@@ -218,9 +218,13 @@ class NewStackAutoApplyTest(PreviewHarness):
     def test_matching_post_merge_plan_for_a_new_stack_is_authorized(self):
         self.check_authorization("routine")
 
+    def test_clean_stack_matches_clean_preview(self):
+        self.check_authorization("no-changes")
+
     def check_authorization(self, policy):
         digest = "e" * 64
-        result = {"tree": TREE, "status": "changes", "fingerprint": digest, "summary": "Create the stack's resources.",
+        status = "no-changes" if policy == "no-changes" else "changes"
+        result = {"tree": TREE, "status": status, "fingerprint": digest, "summary": "Stack preview.",
                   "delete": policy == "delete"}
         self.write_artifact(result, f"preview-12-1-{self.stack_id}")
         published = self.run_script("publish", "artifacts")
@@ -264,8 +268,11 @@ class NewStackAutoApplyTest(PreviewHarness):
             clock.now.return_value = now
             # post_merge_plan.py fingerprints with this same post-merge registry entry.
             self.assertEqual(load_stacks()[self.stack_id]["state_identity"], self.entry["state_identity"])
-            if policy == "routine":
-                self.assertIn("merged their own PR", approval.verify_approval(digest, "routine"))
+            if policy in ("routine", "no-changes"):
+                self.assertIn("merged their own PR", approval.verify_approval(digest, policy))
+                if policy == "routine":
+                    with self.assertRaisesRegex(approval.Hold, "fresh plan differs"):
+                        approval.verify_approval(digest, "no-changes")
             else:
                 # Without the exact opt-in line, the maintainer's own merge does not authorize it.
                 lookup = approval.paginated

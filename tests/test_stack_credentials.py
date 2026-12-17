@@ -108,6 +108,13 @@ class StackCredentialsTest(unittest.TestCase):
         return self.load("example", "read", STACK_ID="example-site", OPENTOFU_CLIENT_CONFIG=str(config),
                          **overrides)
 
+    def test_builtin_cannot_bypass_invalid_profile_registration(self):
+        config = Path(self.env["PATH"].split(":")[0], "opentofu-client.json")
+        config.write_text(json.dumps({"credential_profiles": {"cloudflare-zone": {}}}))
+        result, seen = self.load("cloudflare-zone", "read", OPENTOFU_CLIENT_CONFIG=str(config))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(seen, {})
+
     def test_provider_receives_only_mapped_plan_input_and_state(self):
         result, seen = self.mapped()
         self.assertEqual(result.returncode, 0, result.stderr)

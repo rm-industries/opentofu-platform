@@ -318,12 +318,24 @@ ABSENT = object()
 def child(value, key, default):
     if isinstance(value, dict):
         return value.get(key, default)
-    if isinstance(value, list):
+    if isinstance(value, list) and isinstance(key, int):
         return value[key] if key < len(value) else default
     return default
 
 
-def differences(path, old, new, before_mask, after_mask, unknown):
+def marked_values(value, mask):
+    """Collect scalar values so unmarked copies cannot reveal a sensitive attribute."""
+    if mask is False or value is None:
+        return
+    if isinstance(value, (list, dict)):
+        items = enumerate(value) if isinstance(value, list) else value.items()
+        for key, item in items:
+            yield from marked_values(item, True if mask is True else child(mask, key, False))
+    elif concealed(mask):
+        yield type(value), value
+
+
+def differences(path, old, new, before_mask, after_mask, unknown, secrets):
     masks = (before_mask, after_mask, unknown)
     values = (old, new, *masks)
     containers = {type(value) for value in values if isinstance(value, (dict, list))}
@@ -339,11 +351,13 @@ def differences(path, old, new, before_mask, after_mask, unknown):
             for key in keys:
                 name = f"{path}[{key}]" if isinstance(key, int) else f"{path}.{key}" if path else key
                 yield from differences(name, child(old, key, ABSENT), child(new, key, ABSENT),
-                                       *(child(mask, key, False) for mask in masks))
+                                       *(child(mask, key, False) for mask in masks), secrets)
             return
     if type(old) is type(new) and old == new and not concealed(unknown):
         return
-    if concealed(before_mask) or concealed(after_mask):
+    if concealed(before_mask) or concealed(after_mask) or (
+        secrets and any(item in secrets for value in (old, new) for item in marked_values(value, True))
+    ):
         detail = "_sensitive_"
     else:
         before = "_absent_" if old is ABSENT else code(old)
@@ -363,8 +377,9 @@ def render_change(resource):
         "github_issue_label", "github_repository", "github_repository_ruleset",
         "cloudflare_dns_record", "cloudflare_account_token", ORGANIZATION_SETTINGS,
     }:
-        lines.extend(differences("", before, after, change.get("before_sensitive", False),
-                                 change.get("after_sensitive", False), unknown))
+        masks = (change.get("before_sensitive", False), change.get("after_sensitive", False))
+        secrets = {item for side in (before, after) for mask in masks for item in marked_values(side, mask)}
+        lines.extend(differences("", before, after, *masks, unknown, secrets))
         return "\n".join(lines)
     ruleset = resource["type"] == "github_repository_ruleset"
     # A label's fields are short display strings; code() escapes any markup in them.

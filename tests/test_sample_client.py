@@ -131,6 +131,8 @@ class SampleClientPlanTest(SampleClientHarness):
                 # The repositories stack has adopted this repository and has nothing to change, so it saves no plan.
                 unchanged = stack_id == "github-repositories"
                 self.assertEqual(provenance["policy"], "no-changes" if unchanged else "routine")
+                if unchanged:
+                    self.assertRegex(provenance["fingerprint"], r"^[a-f0-9]{64}$")
                 self.assertEqual((artifact / "plan.tfplan").is_file(), not unchanged)
         summary = (harness.root / "summary.md").read_text()
         self.assertIn("### OpenTofu saved plan for `example-website`", summary)
@@ -378,6 +380,18 @@ class SampleClientPreviewTest(SampleClientPullRequest):
                          {("fixture-plan-environment", "fixture-plan-token")})
         self.assertEqual({environment for name, job, environment, _ in harness.jobs
                           if (name, job) == ("opentofu-preview-pr.yml", "plan")}, {"tofu-plan"})
+
+    def test_delete_hides_unmarked_copy_of_sensitive_input(self):
+        from reviewed_plan import render_change
+
+        sentinel = "fixture-delete-secret"
+        resource = {"address": "terraform_data.example", "type": "terraform_data", "change": {
+            "actions": ["delete"], "before": {"input": sentinel, "output": sentinel, "id": "public-id"},
+            "before_sensitive": {"input": True}, "after": None,
+        }}
+        summary = render_change(resource)
+        self.assertNotIn(sentinel, summary)
+        self.assertIn("public-id", summary)
 
     def test_unfamiliar_resource_shows_nested_changes_and_changed_output(self):
         from html import unescape

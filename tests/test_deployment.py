@@ -208,15 +208,21 @@ class DeploymentGateTest(unittest.TestCase):
         results.mkdir()
         (results / f"{STACK}.json").write_text('["routine","true","82"]')
         with patch.dict(os.environ, OPENTOFU_CLIENT_CONFIG=str(config), GITHUB_OUTPUT=str(root / "out")):
+            config.write_text(json.dumps({"deployment": {"default": "automatic", "stacks": {"typo": "manual"}}}))
+            with self.assertRaisesRegex(DEPLOY.DeploymentError, "typo"):
+                DEPLOY.gate(results)
             config.write_text(json.dumps({"deployment": {"default": "automatic", "stacks": {other: "plan-only"}}}))
-            for invalid in (None, '["routine","false","83"]', '["blocked","","83"]', '["routine","true",""]'):
+            for invalid in (None, '["no-changes","false","83"]', '["routine","false","83"]', '["blocked","","83"]', '["routine","true",""]'):
                 if invalid:
                     (results / f"{other}.json").write_text(invalid)
                 with self.assertRaisesRegex(DEPLOY.DeploymentError, other):
                     DEPLOY.gate(results)
                 self.assertFalse((root / "out").exists())
-            (results / f"{other}.json").write_text('["routine","true","83"]')
-            DEPLOY.gate(results)
-            outputs = dict(line.split("=", 1) for line in (root / "out").read_text().splitlines())
-            self.assertEqual([(item["id"], item["artifact_id"]) for item in json.loads(outputs["matrix"])["include"]],
-                             [(STACK, "82")])
+            for policy in ("routine", "no-changes"):
+                if policy == "no-changes":
+                    config.write_text(json.dumps({"deployment": {"default": "automatic"}}))
+                (results / f"{other}.json").write_text(json.dumps([policy, "true", "83"]))
+                DEPLOY.gate(results)
+                outputs = dict(line.split("=", 1) for line in (root / "out").read_text().splitlines())
+                self.assertEqual([(item["id"], item["artifact_id"]) for item in json.loads(outputs["matrix"])["include"]],
+                                 [(STACK, "82")])

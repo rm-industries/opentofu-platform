@@ -63,7 +63,7 @@ def merged_pull(repo, after):
     return pull, before, head, tree
 
 
-def reviewed_preview(repo, pull, base, head, tree, stack, digest, now, delete=False, repository_risk=False):
+def reviewed_preview(repo, pull, base, head, tree, stack, digest, now, delete=False, repository_risk=False, status="changes"):
     root = f"repos/{repo}/actions"
     number = int(pull["number"])
     comment = existing_comment(repo, number)
@@ -74,7 +74,7 @@ def reviewed_preview(repo, pull, base, head, tree, stack, digest, now, delete=Fa
     stack_id = stack["id"]
     preview_id = stack_preview_id(head, base, run_id, attempt, stack_id, digest)
     if evidence["stacks"].get(stack_id) != {
-        "status": "changes", "state_identity": stack["state_identity"],
+        "status": status, "state_identity": stack["state_identity"],
         "fingerprint": digest, "preview_id": preview_id,
     }:
         raise Hold("The fresh plan differs from the published preview or cannot be compared safely.")
@@ -121,13 +121,13 @@ def reviewed_preview(repo, pull, base, head, tree, stack, digest, now, delete=Fa
             raise Hold("The preview artifact contains unexpected entries.")
         result = json.loads(bundle.read("preview.json"))
     if (result["tree"], result["status"], result["fingerprint"], result.get("delete", False),
-        result.get("repository_risk", False)) != (tree, "changes", digest, delete, repository_risk):
+        result.get("repository_risk", False)) != (tree, status, digest, delete, repository_risk):
         raise Hold("The workflow artifact does not match the preview evidence.")
     merge = api(f"repos/{repo}/git/commits/{evidence['merge']}")
     if [parent["sha"] for parent in merge["parents"]] != [base, head] or merge["tree"]["sha"] != tree:
         raise Hold("The preview test merge does not prove the exact base, head, and merged tree.")
     header = "\n\n".join(preview_header(repo, head, base, run_id, attempt))
-    section = "\n\n".join(preview_section(stack_id, "changes", result["summary"], digest, preview_id, delete, repository_risk))
+    section = "\n\n".join(preview_section(stack_id, status, result["summary"], digest, preview_id, delete, repository_risk))
     visible = comment["body"].partition("\n\n")[2]
     if (
         not visible.startswith(header + "\n\n") or f"\n\n{section}\n\n" not in visible + "\n\n"
@@ -188,7 +188,7 @@ def approved(repo, pull, head, published, opt_in=None):
 
 
 def verify_approval(digest, policy):
-    if policy not in {"routine", "delete", "repository-risk"}:
+    if policy not in {"routine", "delete", "repository-risk", "no-changes"}:
         raise Hold("The fresh plan contains operations outside the approval policy.")
     if not isinstance(digest, str) or not re.fullmatch(DIGEST, digest):
         raise Hold("The fresh plan has no comparable fingerprint.")
@@ -198,6 +198,7 @@ def verify_approval(digest, policy):
     published, preview_id = reviewed_preview(
         repo, pull, base, head, tree, stack, digest, datetime.now(timezone.utc),
         delete=policy == "delete", repository_risk=policy == "repository-risk",
+        status="no-changes" if policy == "no-changes" else "changes",
     )
     opt_in = None
     if policy == "delete":

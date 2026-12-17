@@ -138,7 +138,7 @@ Every workflow declares one optional secret, `OP_SERVICE_ACCOUNT_TOKEN`, the 1Pa
 
 For direct GitHub credentials, set `OPENTOFU_CREDENTIAL_SOURCE=github-environment` and create an environment secret named `OPENTOFU_CREDENTIALS` separately in each plan and apply environment. Use a JSON object of string values keyed by the same names as the 1Password Environment. Include the backend access key ID and secret access key, `TOFU_STATE_PASSPHRASE`, and the profile’s provider inputs (the source names for custom mappings). For example, a zone on R2 needs `R2_STATE_ACCESS_KEY_ID`, `R2_STATE_SECRET_ACCESS_KEY`, `TOFU_STATE_PASSPHRASE` and `CLOUDFLARE_API_TOKEN`. Keep this secret scoped to the environment. No caller change or 1Password token is needed. Missing values fail without trying another source. Local plans still use 1Password.
 
-The jobs that hold credentials run in the caller's `tofu-plan` and `tofu-apply` GitHub environments and read these variables from them:
+With the built-in profiles, jobs that hold credentials run in the caller's `tofu-plan` and `tofu-apply` GitHub environments and read these variables from them:
 
 | Variable | Meaning |
 | --- | --- |
@@ -176,7 +176,7 @@ Fork PRs are never previewed or planned, because client repositories are public 
 
 For unfamiliar resource types, the PR comment shows changed attributes by path, including list positions such as `nodes[0].size`. An absent attribute differs from an explicit `null` and from a value known only after apply. A sensitivity mark on either side hides both values. Mark secrets sensitive in the configuration because reviewers can see unmarked values. Changed root outputs show their action and name only.
 
-Check for unmarked copies before enabling previews. For example, OpenTofu 1.13.0 and 1.13.11 can copy a sensitive `terraform_data.input` into an unmarked resource attribute `output`. An update can expose the previous value in the summary. Keep secrets out of resources that echo them this way.
+For unfamiliar resources, the renderer also hides exact copies of sensitive scalar values within the same resource change. This covers an unmarked `terraform_data.output` that echoes a sensitive `input` during updates and deletes. Mark transformed values and copies in other resources sensitive separately.
 
 ### Land the policy change first
 
@@ -274,15 +274,16 @@ land a separate policy PR adding this field to `opentofu-client.json`.
 ```
 
 `manual` permits reviewed dispatch only. `automatic` also permits apply on a main push.
-Stack overrides may only restrict the default. Existing profile safeguards still apply.
+Stack overrides must name registered stacks and may only restrict the default. Existing profile safeguards still apply.
 Both routes require a successful preview before an eligible approval or authorized
 self-merge. High-impact changes also require the preview-specific opt-in. Dispatch
 checks the current main commit against the merged PR and requires a fresh saved plan.
 If resources, outputs, state identity or OpenTofu version differ, obtain a fresh PR
 preview and review. Informational drift appears in the summary without blocking apply.
 
-On a main push, every registered stack must finish planning and every changed plan
-must match review before any automatic apply starts. Independent states can then
+On a main push, every registered stack must match its reviewed preview before any
+automatic apply starts. A clean plan skips apply only if its preview was also clean.
+If a reviewed change disappears, the gate holds all stacks. Independent states can then
 deploy concurrently. Jobs for the same state queue until read-only verification finishes.
 
 If deployment partially succeeds, check each stack’s apply result and fresh plan in

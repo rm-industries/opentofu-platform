@@ -31,14 +31,14 @@ fail() {
 # Stages that run inside `op run`. They are not part of the command's interface: each refuses to run unless the
 # outer stage's marker, a random value in its private directory, matches LOCAL_PLAN_STAGE. Every value that decides
 # what runs comes from the arguments, never from the environment `op run` loads.
-# Arguments: PRIVATE_DIR CLIENT STACK_ID STACK_ROOT CREDENTIAL_PROFILE
+# Arguments: PRIVATE_DIR CLIENT STACK_ID STACK_ROOT CREDENTIAL_PROFILE CREDENTIAL_STAGE
 internal_stage() {
   set +x
   local marker=
   [[ -n "${1:-}" && -f "$1/stage" ]] && marker=$(< "$1/stage")
   [[ -n "$marker" && "${LOCAL_PLAN_STAGE:-}" == "$marker" ]] ||
     fail 'This is an internal stage of local-plan.sh. Run: local-plan.sh STACK_ID [OP_ENVIRONMENT_ID]'
-  (( $# == 5 )) || fail 'The internal stage of local-plan.sh got the wrong arguments.'
+  (( $# == 6 )) || fail 'The internal stage of local-plan.sh got the wrong arguments.'
   private_dir=$1
   cd "$2"
   export OPENTOFU_CLIENT_ROOT="$2" STACK_ID="$3" STACK_ROOT="$4" CREDENTIAL_PROFILE="$5"
@@ -51,11 +51,7 @@ case "${1:-}" in
     internal_stage "$@"
     # 1Password answered and loaded the Environment. The watchdog stops timing here.
     : > "$private_dir/ready"
-    stage=loaded
-    case "$CREDENTIAL_PROFILE" in
-      cloudflare-zone|website-hosting|github-repositories) ;;
-      *) stage=mapped ;;
-    esac
+    stage=$6
     exec "${clean_bash[@]}" "$platform/.github/ci/with-stack-credentials.sh" "$stage" read \
       "${clean_bash[@]}" "$script" --plan "$@"
     ;;

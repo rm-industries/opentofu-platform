@@ -134,7 +134,7 @@ jobs:
           if-no-files-found: error
       - name: Check whether the merged PR authorizes this plan
         id: approval
-        if: github.event_name == 'push' && (steps.plan.outputs.policy == 'routine' || steps.plan.outputs.policy == 'delete' || steps.plan.outputs.policy == 'repository-risk')
+        if: github.event_name == 'push' && (steps.plan.outputs.policy == 'no-changes' || steps.plan.outputs.policy == 'routine' || steps.plan.outputs.policy == 'delete' || steps.plan.outputs.policy == 'repository-risk')
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash .opentofu-platform/.github/ci/approve-merge.sh "$RUNNER_TEMP/stack-plan/provenance.json"

@@ -247,6 +247,12 @@ def deployment_modes():
         mode not in modes or modes.index(mode) > modes.index(default) for mode in overrides.values()
     ):
         raise DeploymentError("Stack deployment modes may only restrict the repository default.")
+    if overrides:
+        from stacks import load_stacks
+
+        unknown = overrides.keys() - load_stacks().keys()
+        if unknown:
+            raise DeploymentError("Unknown deployment stacks: " + ", ".join(sorted(unknown)))
     return default, overrides
 
 
@@ -268,7 +274,7 @@ def gate(directory):
         except (OSError, TypeError, ValueError):
             held.append(f"{name}: missing or invalid plan result")
             continue
-        if policy == "no-changes":
+        if policy == "no-changes" and authorized == "true":
             continue
         if policy not in ("routine", "delete", "repository-risk") or authorized != "true":
             held.append(f"{name}: plan blocked or unmatched by review")
