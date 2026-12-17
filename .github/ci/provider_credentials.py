@@ -3,7 +3,9 @@
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
+import threading
 
 
 WORKFLOW = """
@@ -15,40 +17,87 @@ PLAN_RUN_ID PLAN_ARTIFACT_ID OPERATION STACK_DIR R2_STATE_ENDPOINT R2_STATE_REGI
 """.split()
 
 
+def github_values():
+    try:
+        values = json.loads(os.environ.pop("OPENTOFU_CREDENTIALS", ""))
+        if not isinstance(values, dict):
+            raise ValueError
+        for value in values.values():
+            if not isinstance(value, str) or "\0" in value:
+                raise ValueError
+            value.encode("utf-8")  # Reject unpaired surrogates before exec.
+        return values
+    except (ValueError, RecursionError):
+        pass
+    sys.exit("Missing or invalid OPENTOFU_CREDENTIALS.")
+
+
+def onepassword(*command):
+    # Limit only startup. Keep op running to mask the command's output.
+    timeout = os.environ.get("OP_LOAD_TIMEOUT", "45")
+    if not timeout.isascii() or not timeout.isdigit() or not 1 <= len(timeout) <= 4 or int(timeout) == 0:
+        sys.exit("Invalid 1Password startup timeout.")
+    with subprocess.Popen(["op", "run", "--environment", os.environ["OP_ENVIRONMENT_ID"], "--",
+                           sys.executable, "-I", "-S", str(Path(__file__).resolve()), "loaded", *command],
+                          stderr=subprocess.PIPE) as process:
+        timer = threading.Timer(int(timeout), process.kill)
+        timer.start()
+        try:
+            for line in process.stderr:
+                if line == b"opentofu-credentials-loaded\n":
+                    break
+            else:
+                sys.exit("1Password failed or timed out. Check access to the configured Environment.")
+        finally:
+            timer.cancel()
+        for line in process.stderr:
+            sys.stderr.buffer.write(line)
+        sys.exit(process.wait())
+
+
 def run(wrapper, *args):
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from stacks import load_profiles
 
+    profile = os.environ.get("CREDENTIAL_PROFILE")
+    github = os.environ["CREDENTIAL_SOURCE"] == "github-environment"
+    if profile in ("cloudflare-zone", "github-repositories", "website-hosting"):
+        if not github:
+            onepassword("preset", wrapper, *args)
+        values = github_values()
+        keys = ["CLOUDFLARE_API_TOKEN", "GITHUB_APP_ID", "GITHUB_APP_INSTALLATION_ID",
+                "GITHUB_APP_PRIVATE_KEY_PEM"]
+        execute(os.environ, {}, values, wrapper, args, keys)
     try:
-        variables = load_profiles()[os.environ["CREDENTIAL_PROFILE"]]["variables"]
+        variables = load_profiles()[profile]["variables"]
     except (KeyError, ValueError, OSError):
         sys.exit("Invalid credential profile.")
     for source in variables.values():
         os.environ.pop(source, None)
     metadata = {key: os.environ[key] for key in WORKFLOW if key in os.environ}
-    # Keep the mapping and workflow controls outside the Environment's reach.
-    os.execvp("op", [
-        "op", "run", "--environment", os.environ["OP_ENVIRONMENT_ID"], "--",
-        sys.executable, "-I", "-S", str(Path(__file__).resolve()), "loaded",
-        json.dumps(metadata), json.dumps(variables), wrapper, *args,
-    ])
+    if github:
+        execute(metadata, variables, github_values(), wrapper, args)
+    onepassword(json.dumps(metadata), json.dumps(variables), wrapper, *args)
 
 
-def loaded(metadata, mapping, wrapper, *args):
-    env = json.loads(metadata)
-    for destination, source in json.loads(mapping).items():
-        if not os.environ.get(source):
+def execute(env, mapping, values, wrapper, args, preset_keys=()):
+    for destination, source in mapping.items():
+        if not values.get(source):
             sys.exit("Missing mapped provider credential.")
-        env[destination] = os.environ[source]
+        env[destination] = values[source]
     backend = "B2" if env.get("B2_STATE_ENDPOINT") else "R2"
-    for key in (f"{backend}_STATE_ACCESS_KEY_ID", f"{backend}_STATE_SECRET_ACCESS_KEY", "TOFU_STATE_PASSPHRASE"):
-        if key in os.environ:
-            env[key] = os.environ[key]
-    os.execvpe("bash", ["bash", wrapper, "mapped", *args], env)
+    state = (f"{backend}_STATE_ACCESS_KEY_ID", f"{backend}_STATE_SECRET_ACCESS_KEY", "TOFU_STATE_PASSPHRASE")
+    for key in (*preset_keys, *state):
+        if key in values:
+            env[key] = values[key]
+    os.execvpe("bash", ["bash", wrapper, "loaded" if preset_keys else "mapped", *args], env)
 
 
 if __name__ == "__main__":
     if sys.argv[1] == "loaded":
-        loaded(*sys.argv[2:])
+        print("opentofu-credentials-loaded", file=sys.stderr, flush=True)
+        if sys.argv[2] == "preset":
+            os.execvp("bash", ["bash", sys.argv[3], "loaded", *sys.argv[4:]])
+        execute(json.loads(sys.argv[2]), json.loads(sys.argv[3]), os.environ, sys.argv[4], sys.argv[5:])
     else:
         run(*sys.argv[1:])
