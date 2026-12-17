@@ -123,7 +123,7 @@ The jobs that hold credentials run in the caller's `tofu-plan` and `tofu-apply` 
 | `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_ZONE_ID` | The Cloudflare account and zone. |
 | `ORGANIZATION_BILLING_EMAIL` | The organization's billing email, passed only to the `github-organization` stack. |
 
-The bootstrap sets all of them except the billing email.
+The bootstrap sets all of them except the billing email. For Backblaze B2, replace the two R2 variables in both GitHub environments with `B2_STATE_ENDPOINT` (the HTTPS S3 endpoint) and `B2_STATE_REGION` (for example `us-west-004`). Supply `B2_STATE_ACCESS_KEY_ID` and `B2_STATE_SECRET_ACCESS_KEY` in each role's 1Password Environment. Keep `TOFU_STATE_PASSPHRASE`, the root's S3 bucket, key and enforced encryption, and the registry's `state_identity` aligned with the existing state. Configure only one backend per environment. Changing endpoints does not migrate state.
 
 ### Permissions
 
@@ -171,7 +171,7 @@ OPENTOFU_CLIENT_ROOT=/path/to/client /path/to/opentofu-platform/scripts/local-pl
 ```
 
 - The plan 1Password Environment's ID comes from the second argument or `OP_ENVIRONMENT_ID`.
-- The plan's non-secret variables (`R2_STATE_ENDPOINT`, `TF_VAR_cloudflare_account_id`, `TF_VAR_cloudflare_zone_id` and `ORGANIZATION_BILLING_EMAIL`) come from your shell when exported. Any you don't export are read with `gh` from the client repository's `tofu-plan` GitHub environment (its `R2_STATE_ENDPOINT`, `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_ZONE_ID` and `ORGANIZATION_BILLING_EMAIL` variables). The repository is `OPENTOFU_CLIENT_REPOSITORY` (`owner/name`) or the one `gh repo view` finds in the checkout. If `gh` can't read them, the command stops and says which to export. `R2_STATE_REGION` defaults to `auto`.
+- The plan's non-secret variables (`R2_STATE_ENDPOINT` or `B2_STATE_ENDPOINT` and `B2_STATE_REGION`, `TF_VAR_cloudflare_account_id`, `TF_VAR_cloudflare_zone_id` and `ORGANIZATION_BILLING_EMAIL`) come from your shell when exported. Any you don't export are read with `gh` from the client repository's `tofu-plan` GitHub environment (its backend variables, `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_ZONE_ID` and `ORGANIZATION_BILLING_EMAIL` variables). The repository is `OPENTOFU_CLIENT_REPOSITORY` (`owner/name`) or the one `gh repo view` finds in the checkout. If `gh` can't read them, the command stops and says which to export. `R2_STATE_REGION` defaults to `auto`.
 - Credentials load as in CI: `op run --environment` starts the platform's credential loader, which runs the private plan and the sanitized rendering. The saved plan, its JSON and the OpenTofu log stay in a private temporary directory that is removed on exit. A failed step names the step, never its output.
 - The Environment's values can't change what runs: the stack, its root and credential profile travel as arguments, and the inner stages run in a bash that ignores `BASH_ENV` and `SHELLOPTS`, with tracing off. The inner stages refuse to run unless the command itself started them.
 - If 1Password doesn't load the Environment within `LOCAL_PLAN_OP_TIMEOUT` seconds (default 45), the command stops with "1Password is locked or not signed in". Unlock the app or run `op signin`, check the Environment ID, and try again. A stopped `op` and everything under it gets SIGTERM, then SIGKILL after `LOCAL_PLAN_KILL_GRACE` seconds (default 5). Interrupting the command does the same and exits 130 (Ctrl-C) or 143 (SIGTERM).

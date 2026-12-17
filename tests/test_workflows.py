@@ -161,7 +161,7 @@ class TrustedWorkflowTest(unittest.TestCase):
         for name in TRUSTED + PREVIEW:
             with self.subTest(workflow=name):
                 self.assertNotRegex((WORKFLOWS / name).read_text(),
-                                    r"B2_|OP_PLAN_|OP_DEPLOY_|OPENTOFU_PLAN_|OPENTOFU_DEPLOY_|capacitybara")
+                                    r"B2_(?!STATE_(?:ENDPOINT|REGION)\b)|OP_PLAN_|OP_DEPLOY_|OPENTOFU_PLAN_|OPENTOFU_DEPLOY_|capacitybara")
 
 
 class PreviewWorkflowTest(unittest.TestCase):
@@ -214,7 +214,7 @@ class PreviewWorkflowTest(unittest.TestCase):
                 with self.subTest(workflow=name, job=job_name):
                     self.assertNotIn("environment", job)
                     text = json.dumps(job)
-                    self.assertNotRegex(text, r"secrets\.|with-stack-credentials|OP_|R2_")
+                    self.assertNotRegex(text, r"secrets\.|with-stack-credentials|OP_|B2_|R2_")
                     # Only the platform job asks for an OIDC token, to resolve the called commit.
                     self.assertEqual("id-token" in text, job_name == "platform")
         self.assertEqual(self.preview["plan"]["environment"], "${{ matrix.plan_environment }}")
@@ -231,7 +231,7 @@ class PreviewWorkflowTest(unittest.TestCase):
         # No checkout or action runs, so no PR file is ever read, and no PR-controlled text reaches the script.
         self.assertTrue(all("uses" not in step for step in notice["steps"]))
         text = json.dumps(notice)
-        self.assertNotRegex(text, r"secrets\.|id-token|OP_|R2_|head\.ref|\.title|\.body|head\.label")
+        self.assertNotRegex(text, r"secrets\.|id-token|OP_|B2_|R2_|head\.ref|\.title|\.body|head\.label")
         for step in notice["steps"]:
             self.assertNotIn("${{", step["run"])
 

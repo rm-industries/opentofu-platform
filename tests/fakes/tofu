@@ -17,9 +17,15 @@ command = arguments[1]
 with open(os.path.join(os.environ["FAKE_LOGS"], "tofu.log"), "a") as log:
     print(json.dumps({
         "stack": str(stack), "command": command, "state_endpoint": os.environ.get("AWS_ENDPOINT_URL_S3"),
+        "state_region": os.environ.get("AWS_REGION"),
         "zone_id": os.environ.get("TF_VAR_cloudflare_zone_id"),
     }), file=log)
-if os.environ.get("AWS_ACCESS_KEY_ID") != "fixture-state-key" or not os.environ.get("TF_VAR_shared_state_passphrase"):
+if any(f"{backend}_STATE_{name}" in os.environ for backend in ("R2", "B2")
+       for name in ("ACCESS_KEY_ID", "SECRET_ACCESS_KEY")) or "TOFU_STATE_PASSPHRASE" in os.environ:
+    sys.exit("fake tofu: raw state credentials escaped the loader")
+if (os.environ.get("AWS_ACCESS_KEY_ID") != "fixture-state-key"
+        or os.environ.get("AWS_SECRET_ACCESS_KEY") != "fixture-state-secret"
+        or os.environ.get("TF_VAR_shared_state_passphrase") != "fixture-state-passphrase"):
     sys.exit("fake tofu: the state credentials were not loaded")
 plans = json.loads(Path(os.environ["FAKE_TOFU_PLANS"]).read_text())
 matches = [root for root in plans if stack.as_posix().endswith("/" + root)]

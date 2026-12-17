@@ -28,8 +28,9 @@ if not token and session != "unlocked":
     sys.exit("fake op: no service-account token")
 with open(os.path.join(os.environ["FAKE_LOGS"], "op.log"), "a") as log:
     print(json.dumps({"environment": sys.argv[3], "token": token}), file=log)
+backend = "B2" if os.environ.get("B2_STATE_ENDPOINT") else "R2"
 os.environ.update({
-    "R2_STATE_ACCESS_KEY_ID": "fixture-state-key", "R2_STATE_SECRET_ACCESS_KEY": "fixture-state-secret",
+    f"{backend}_STATE_ACCESS_KEY_ID": "fixture-state-key", f"{backend}_STATE_SECRET_ACCESS_KEY": "fixture-state-secret",
     "TOFU_STATE_PASSPHRASE": "fixture-state-passphrase", "CLOUDFLARE_API_TOKEN": "fixture-cloudflare-token",
     "GITHUB_APP_ID": "1", "GITHUB_APP_INSTALLATION_ID": "2",
     "GITHUB_APP_PRIVATE_KEY_PEM": "-----BEGIN PRIVATE KEY-----Zml4dHVyZQ==-----END PRIVATE KEY-----",

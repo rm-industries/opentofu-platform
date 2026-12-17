@@ -144,6 +144,15 @@ class PlanVariablesTest(LocalPlanHarness):
     """The plan GitHub environment's non-secret variables come from the operator's shell or, failing that, from the
     client repository's `tofu-plan` environment through gh."""
 
+    def test_b2_plan_uses_the_configured_region_and_endpoint(self):
+        variables = dict(PLAN_VARIABLES)
+        del variables["R2_STATE_ENDPOINT"]
+        variables.update(B2_STATE_ENDPOINT="https://s3.example.com", B2_STATE_REGION="us-west-004")
+        result = self.run_plan(STACK, ENVIRONMENT, **self.github_environment(variables), **dict.fromkeys(EXPORTED))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        [plan] = self.plans()
+        self.assertEqual((plan["state_endpoint"], plan["state_region"]), ("https://s3.example.com", "us-west-004"))
+
     def test_unexported_variables_are_read_from_the_client_repositorys_tofu_plan_environment(self):
         result = self.run_plan(STACK, ENVIRONMENT, **self.github_environment(), **dict.fromkeys(EXPORTED))
         self.assertEqual(result.returncode, 0, result.stderr)
