@@ -498,12 +498,13 @@ def stack_preview(filename, checkout):
         from reviewed_plan import render_output_changes
 
         summary += "\n\n" + render_output_changes(plan)
-    if len(summary.encode()) > LIMIT // 2:
-        raise PreviewError("The sanitized stack preview exceeds the PR comment size limit.")
     try:
         digest = fingerprint(filename, stack["state_identity"], os.environ["TF_VAR_shared_state_passphrase"], profile)
-    except PreviewError:
+    except PreviewError as error:
+        summary += f"\nApply is blocked. {error}\n"
         digest = None
+    if len(summary.encode()) > LIMIT // 2:
+        raise PreviewError("The sanitized stack preview exceeds the PR comment size limit.")
     print(compact({
         "stack_id": stack["id"], "tree": tree,
         "status": "changes" if changes else "no-changes", "fingerprint": digest,

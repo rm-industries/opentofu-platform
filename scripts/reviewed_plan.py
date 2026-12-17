@@ -98,7 +98,7 @@ def output_policy(plan, risk_policy):
         actions = tuple(change["actions"])
         if actions == ("no-op",):
             continue
-        if actions not in {("create",), ("update",), ("delete",)}:
+        if actions not in {("create",), ("update",), ("delete",)} or concealed(change.get("after_unknown", False)):
             return "blocked"
         if actions == ("delete",):
             policy = risk_policy
@@ -220,7 +220,7 @@ def change_unknowns(plan, resource, profile=None):
     if resource.get("provider_name") == "registry.opentofu.org/cloudflare/cloudflare" and resource.get("type") == "cloudflare_dns_record":
         computed_only |= {"id", "created_on", "modified_on", "comment_modified_on", "tags_modified_on", "meta", "proxiable"}
     if not attributes and change["actions"] in (["create"], ["delete", "create"], ["create", "delete"]):
-        computed_only |= COMPUTED_IDENTIFIERS
+        computed_only |= COMPUTED_IDENTIFIERS - (configured or set())
     # A bound field may wait only for its references, whether or not part of it is already known.
     bound = set(bound_unknowns(plan, resource, profile))
     # Provider schemas don't mark nested blocks computed. A block the configuration doesn't set,
@@ -228,13 +228,12 @@ def change_unknowns(plan, resource, profile=None):
     if configured is not None:
         computed_only |= set(schema.get("block", {}).get("block_types", {})) - configured
     expressions = configured_expressions(plan, resource.get("address", "")) or {}
-    nested_computed = profile in PROFILES and PROFILES[profile].computed_nested_unknowns
     kept = {}
     for field, value in unknown.items():
         if field in bound or field in computed_only and field not in after:
             continue
         nested = (attributes.get(field, {}).get("nested_type") or {}).get("attributes")
-        if nested_computed and nested and not isinstance(value, bool):
+        if nested and not isinstance(value, bool):
             value = nested_unknowns(value, nested, (expressions.get(field) or {}).get("constant_value", UNCONFIGURED))
         kept[field] = value
     return kept

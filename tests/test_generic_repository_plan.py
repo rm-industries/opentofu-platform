@@ -163,3 +163,41 @@ class GenericRepositoryPlanTests(unittest.TestCase):
         # Without the provider schema, no field can be shown to be computed.
         self.assertTrue(has_material_drift({"resource_drift": [resource]}))
 
+
+    def test_unfamiliar_resource_uses_schema_and_destructive_opt_in(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / ".github/ci"))
+        from plan_policy import rollout_policy
+
+        resource = {
+            "address": "example_widget.main", "type": "example_widget", "mode": "managed",
+            "provider_name": "registry.opentofu.org/example/example",
+        }
+        nodes = {"nested_type": {"attributes": {"endpoint": {"computed": True}, "size": {"required": True}}}}
+        schema = {"block": {"attributes": {"nodes": nodes}}}
+        plan = {"resource_changes": [resource], "_provider_schemas": {
+            resource["provider_name"]: {"resource_schemas": {"example_widget": schema}},
+        }}
+        old = {"nodes": [{"size": "small"}]}
+        new = {"nodes": [{"size": "large"}]}
+        for actions, expected in (
+            (["create"], "routine"), (["update"], "routine"), (["delete"], "delete"),
+            (["delete", "create"], "delete"), (["create", "delete"], "delete"), (["forget"], "blocked"),
+        ):
+            with self.subTest(actions=actions):
+                resource["change"] = {
+                    "actions": actions, "before": None if actions == ["create"] else old,
+                    "after": None if actions == ["delete"] else new,
+                    "after_unknown": {} if actions == ["delete"] else {"nodes": [{"endpoint": True}]},
+                }
+                self.assertEqual(rollout_policy(plan, "github-repositories"), expected)
+        resource["change"].update(actions=["update"], after_unknown={"nodes": [{"size": True}]})
+        self.assertEqual(rollout_policy(plan, "github-repositories"), "blocked")
+
+    def test_configured_identifier_is_material_without_a_schema(self):
+        resource = {
+            "address": "example_widget.main", "type": "example_widget", "mode": "managed",
+            "change": {"actions": ["create"], "after": {"size": "large"}, "after_unknown": {"id": True}},
+        }
+        config = {"address": resource["address"], "expressions": {"id": {"references": ["var.id"]}}}
+        plan = {"configuration": {"root_module": {"resources": [config]}}}
+        self.assertEqual(classify_change(plan, resource), "blocked")

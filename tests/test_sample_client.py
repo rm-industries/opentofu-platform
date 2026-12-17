@@ -316,6 +316,7 @@ class SampleClientPreviewTest(SampleClientPullRequest):
         body = unescape(self.preview().log("gh")[0][4])
         self.assertIn('**Update** <code>"example_widget.main"</code>', body)
         self.assertIn("nodes[0].size", body)
+        self.assertIn("The plan has unknown material values.", body)
         self.assertIn('<code>"small"</code> → <code>"large"</code>', body)
         self.assertIn("→ _known after apply_", body)
         self.assertIn("→ _absent_", body)
