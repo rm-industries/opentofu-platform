@@ -11,7 +11,7 @@ import subprocess
 import sys
 import zipfile
 
-from deployment import DeploymentError, check_mode, download, paginated, sha256
+from deployment import DeploymentError, download, paginated, sha256
 from preview import (
     DIGEST, SHA, PreviewError, api, delete_opt_in, eligible, event, existing_comment, output, parse_evidence,
     preview_header, preview_section, repository_risk_opt_in, retained, stack_preview_id, timestamp,
@@ -211,7 +211,6 @@ def approval_for_artifact(provenance_path):
     result = False
     try:
         provenance = json.loads(Path(provenance_path).read_text())
-        check_mode()
         explanation = verify_approval(provenance["fingerprint"], provenance["policy"])
         result = True
     except (DeploymentError, Hold, PreviewError) as error:
@@ -219,7 +218,7 @@ def approval_for_artifact(provenance_path):
     except (KeyError, TypeError, ValueError, OSError, subprocess.CalledProcessError, zipfile.BadZipFile):
         explanation = "GitHub could not verify the exact PR, preview, or review evidence."
     print(
-        f"\nAutomatic apply {'authorized' if result else 'held'}. {explanation}",
+        f"\nPlan review {'authorized' if result else 'held'}. {explanation}",
     )
     output("authorized", str(result).lower())
 

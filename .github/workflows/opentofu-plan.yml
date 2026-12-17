@@ -122,3 +122,62 @@ jobs:
       credential_profile: ${{ matrix.credential_profile }}
       plan_environment: ${{ matrix.plan_environment }}
       apply_environment: ${{ matrix.apply_environment }}
+
+  gate:
+    needs: [platform, stack]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      count: ${{ steps.release.outputs.count }}
+      matrix: ${{ steps.release.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The platform's scripts, from the commit this workflow was called at.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ needs.platform.outputs.repository }}
+          ref: ${{ needs.platform.outputs.sha }}
+          path: .opentofu-platform
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: review.${{ github.run_attempt }}.*
+          path: ${{ runner.temp }}/reviews
+          merge-multiple: true
+      - name: Require a reviewed plan for every registered stack
+        id: release
+        run: python3 .opentofu-platform/.github/ci/deployment.py gate "$RUNNER_TEMP/reviews"
+
+  apply:
+    needs: gate
+    if: needs.gate.outputs.count != '0'
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.gate.outputs.matrix) }}
+    concurrency:
+      group: ${{ matrix.state_group }}
+      cancel-in-progress: false
+      queue: max
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+      pull-requests: read
+    uses: ./.github/workflows/opentofu-apply-stack.yml
+    secrets:
+      OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
+    with:
+      stack_id: ${{ matrix.id }}
+      root: ${{ matrix.root }}
+      state_identity: ${{ matrix.state_identity }}
+      credential_profile: ${{ matrix.credential_profile }}
+      plan_environment: ${{ matrix.plan_environment }}
+      apply_environment: ${{ matrix.apply_environment }}
+      plan_run_id: ${{ github.run_id }}
+      plan_artifact_id: ${{ matrix.artifact_id }}

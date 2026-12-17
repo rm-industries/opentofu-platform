@@ -122,6 +122,7 @@ class TrustedWorkflowTest(unittest.TestCase):
                 if "concurrency" in job:
                     groups[(name, job_name)] = (job["concurrency"]["group"], job["concurrency"]["cancel-in-progress"])
         self.assertEqual(groups, {
+            ("opentofu-plan.yml", "apply"): ("${{ matrix.state_group }}", False),
             ("opentofu-plan.yml", "stack"): ("${{ matrix.state_group }}", False),
             ("opentofu-apply.yml", "apply"): ("${{ needs.select.outputs.state_group }}", False),
             ("opentofu-adoption.yml", "adopt"): ("${{ needs.select.outputs.state_group }}", False),
@@ -131,7 +132,7 @@ class TrustedWorkflowTest(unittest.TestCase):
         uploads = [step["with"] for step in jobs("opentofu-plan-stack.yml")["plan"]["steps"]
                    if step.get("uses", "").startswith("actions/upload-artifact@")]
         self.assertEqual([(upload["retention-days"], upload["path"]) for upload in uploads],
-                         [(1, "${{ runner.temp }}/stack-plan")])
+                         [(1, "${{ runner.temp }}/stack-plan"), (1, "${{ runner.temp }}/${{ inputs.stack_id }}.json")])
 
     def test_every_credential_step_passes_the_cloudflare_account_and_zone_ids(self):
         checked = 0

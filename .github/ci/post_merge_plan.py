@@ -55,9 +55,6 @@ def classify(private_directory, mode, artifact_directory=None):
     policy = rollout_policy(plan, profile)
     applicable = policy in {"routine", "delete", "repository-risk"}
 
-    if mode.require_no_changes and policy != "no-changes":
-        raise PreviewError("Fresh read-only verification found differences.")
-
     print(f"### OpenTofu {mode.title} for `{stack_id}`\n")
     if applicable:
         print(render(path, "delete-plan" if policy in {"delete", "repository-risk"} else "plan", profile))
@@ -82,6 +79,9 @@ def classify(private_directory, mode, artifact_directory=None):
         print("This plan requires explicit repository-risk opt-in in the matching PR.")
     elif policy == "delete":
         print(profile_settings(profile).delete_notice)
+    if mode.require_no_changes and policy != "no-changes":
+        raise PreviewError("Fresh read-only verification found differences.")
+
     if not mode.saves_artifact:
         return
 

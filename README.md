@@ -256,6 +256,15 @@ checks the current main commit against the merged PR and requires a fresh saved 
 If resources, outputs, state identity or OpenTofu version differ, obtain a fresh PR
 preview and review. Informational drift appears in the summary without blocking apply.
 
+On a main push, every registered stack must finish planning and every changed plan
+must match review before any automatic apply starts. Independent states can then
+deploy concurrently. Jobs for the same state queue until read-only verification finishes.
+
+If deployment partially succeeds, check each stack’s apply result and fresh plan in
+the run summary. Leave verified stacks alone. If verification could not run, dispatch
+a fresh plan for that stack. Review remaining changes in a new PR before deploying
+again. The workflow never retries an apply or rolls back another stack automatically.
+
 ### Registering stacks with defaults
 
 In a separate policy PR, add `"stack_defaults": {"credential_profile": "cloudflare-zone"}` to

@@ -419,7 +419,7 @@ class Harness:
             target = Path(settings["path"])
             for match in matches:
                 # A single match extracts directly into the destination, as download-artifact does.
-                shutil.copytree(match, target if len(matches) == 1 else target / match.name, dirs_exist_ok=True)
+                shutil.copytree(match, target if len(matches) == 1 or settings.get("merge-multiple") else target / match.name, dirs_exist_ok=True)
         elif action not in ("opentofu/setup-opentofu", "1Password/install-cli-action"):
             raise WorkflowError(f"The harness does not emulate {action}.")
         return {}

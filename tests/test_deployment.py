@@ -196,3 +196,27 @@ class DeploymentTest(unittest.TestCase):
                 DEPLOY.fetch(temp, NOW)
                 with self.assertRaisesRegex(DEPLOY.DeploymentError, "no comparable fingerprint"):
                     DEPLOY.ready(temp)
+
+
+class DeploymentGateTest(unittest.TestCase):
+    def test_all_registered_results_required_before_selecting_automatic_stacks(self):
+        registered_stacks(self)
+        root = Path(os.environ["OPENTOFU_CLIENT_ROOT"])
+        config = root / "client.json"
+        other = "github-repositories"
+        results = root / "results"
+        results.mkdir()
+        (results / f"{STACK}.json").write_text('["routine","true","82"]')
+        with patch.dict(os.environ, OPENTOFU_CLIENT_CONFIG=str(config), GITHUB_OUTPUT=str(root / "out")):
+            config.write_text(json.dumps({"deployment": {"default": "automatic", "stacks": {other: "plan-only"}}}))
+            for invalid in (None, '["routine","false","83"]', '["blocked","","83"]', '["routine","true",""]'):
+                if invalid:
+                    (results / f"{other}.json").write_text(invalid)
+                with self.assertRaisesRegex(DEPLOY.DeploymentError, other):
+                    DEPLOY.gate(results)
+                self.assertFalse((root / "out").exists())
+            (results / f"{other}.json").write_text('["routine","true","83"]')
+            DEPLOY.gate(results)
+            outputs = dict(line.split("=", 1) for line in (root / "out").read_text().splitlines())
+            self.assertEqual([(item["id"], item["artifact_id"]) for item in json.loads(outputs["matrix"])["include"]],
+                             [(STACK, "82")])
