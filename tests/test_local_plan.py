@@ -70,10 +70,10 @@ class LocalPlanHarness(unittest.TestCase):
         path = self.folder / f"{name}.log"
         return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
 
-    def github_environment(self, variables=PLAN_VARIABLES):
+    def github_environment(self, variables=PLAN_VARIABLES, environment="tofu-plan"):
         responses = self.folder / "gh.json"
         responses.write_text(json.dumps({
-            f"repos/{CLIENT_REPOSITORY}/environments/tofu-plan/variables?per_page=30": [{
+            f"repos/{CLIENT_REPOSITORY}/environments/{environment}/variables?per_page=30": [{
                 "total_count": len(variables),
                 "variables": [{"name": name, "value": value} for name, value in variables.items()],
             }],
@@ -143,6 +143,44 @@ class LocalPlanTest(LocalPlanHarness):
 class PlanVariablesTest(LocalPlanHarness):
     """The plan GitHub environment's non-secret variables come from the operator's shell or, failing that, from the
     client repository's `tofu-plan` environment through gh."""
+
+    def custom_profile(self):
+        config = self.client / "opentofu-client.json"
+        data = json.loads(config.read_text())
+        data["credential_profiles"] = {"example": {
+            "plan_environment": "example-plan", "apply_environment": "example-apply",
+            "variables": {"EXAMPLE_TOKEN": "SERVICE_TOKEN"},
+        }}
+        config.write_text(json.dumps(data))
+        registry = self.client / "opentofu-stacks.json"
+        stacks = json.loads(registry.read_text())
+        stacks[STACK]["credential_profile"] = "example"
+        registry.write_text(json.dumps(stacks))
+
+    def test_custom_plan_environment_and_mapping(self):
+        self.custom_profile()
+        for variables in ({"R2_STATE_ENDPOINT": "https://r2.example.com"},
+                          {"B2_STATE_ENDPOINT": "https://b2.example.com", "B2_STATE_REGION": "us-west-004"}):
+            with self.subTest(variables=variables):
+                result = self.run_plan(
+                    STACK, ENVIRONMENT, **dict.fromkeys(EXPORTED),
+                    **self.github_environment(variables, "example-plan"),
+                    FAKE_OP_EXTRA=json.dumps({"SERVICE_TOKEN": "fixture-plan-token", "DEPLOY_TOKEN": "private"}))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.plans()[-1]["state_endpoint"], next(iter(variables.values())))
+                self.assertIn("**Create**", result.stdout)
+                for secret in (*SECRETS, "fixture-plan-token"):
+                    self.assertNotIn(secret, result.stdout + result.stderr)
+                self.assertEqual(list(self.temp.iterdir()), [])
+
+    def test_custom_mapping_cannot_fall_back_to_shell_credentials(self):
+        self.custom_profile()
+        result = self.run_plan(STACK, ENVIRONMENT, SERVICE_TOKEN="inherited")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Missing mapped provider credential", result.stderr)
+        self.assertNotIn("locked", result.stderr)
+        self.assertEqual(self.plans(), [])
+        self.assertEqual(list(self.temp.iterdir()), [])
 
     def test_b2_plan_uses_the_configured_region_and_endpoint(self):
         variables = dict(PLAN_VARIABLES)

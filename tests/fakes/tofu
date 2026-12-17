@@ -9,6 +9,12 @@ import os
 from pathlib import Path
 import sys
 
+if os.environ.get("CREDENTIAL_PROFILE") == "example" and "FAKE_LOGS" not in os.environ:
+    if os.environ.get("EXAMPLE_TOKEN") != "fixture-plan-token" or {"SERVICE_TOKEN", "DEPLOY_TOKEN"} & os.environ.keys():
+        sys.exit("fake tofu: incorrect plan mapping")
+    os.environ["FAKE_LOGS"] = os.environ["HOME"]
+    os.environ["FAKE_TOFU_PLANS"] = str(Path.home() / "plans.json")
+
 arguments = sys.argv[1:]
 if not arguments or not arguments[0].startswith("-chdir="):
     sys.exit("fake tofu: expected -chdir")
