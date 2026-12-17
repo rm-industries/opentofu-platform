@@ -147,6 +147,10 @@ Every job runs only from `main`. The preview plans each eligible same-repository
 
 Fork PRs are never previewed or planned, because client repositories are public and a plan reads credentials. When a fork PR is opened, the preview workflow comments to say so, and reopening the PR updates that same comment rather than adding another. That job has no environment and no secrets, holds only `pull-requests: write`, and checks out nothing, so no PR code runs. A maintainer can push the change to a branch in the repository to get a preview.
 
+### Reading a generic preview
+
+For unfamiliar resource types, the PR comment shows changed attributes by path, including list positions such as `nodes[0].size`. An absent attribute differs from an explicit `null` and from a value known only after apply. A sensitivity mark on either side hides both values. Mark secrets sensitive in the configuration because reviewers can see unmarked values. Changed root outputs show their action and name only.
+
 ### Land the policy change first
 
 A PR preview runs the workflows, platform tag and client configuration from `main`, never the PR's. A PR that changes both of these groups would be judged by the policy it replaces, so its preview fails with "land the policy change first" and a comment naming both groups of changed paths:

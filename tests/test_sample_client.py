@@ -279,6 +279,33 @@ class SampleClientPreviewTest(SampleClientPullRequest):
         self.assertEqual({environment for name, job, environment, _ in harness.jobs
                           if (name, job) == ("opentofu-preview-pr.yml", "plan")}, {"tofu-plan"})
 
+    def test_unfamiliar_resource_shows_nested_changes_and_changed_output(self):
+        from html import unescape
+        from test_website_hosting_plan import resource
+
+        self.website_plan = staging_plan()
+        widget = resource(
+            "example_widget.main", ["update"],
+            {"nodes": [{"size": "small", "token": "old-secret", "obsolete": 1}]},
+            {"nodes": [{"size": "large", "token": "new-secret"}]},
+            unknown={"nodes": [{"endpoint": True}]},
+            before_sensitive={"nodes": [{"token": True}]},
+        )
+        widget["provider_name"] = "registry.opentofu.org/example/example"
+        self.website_plan["resource_changes"].append(widget)
+        self.website_plan["output_changes"] = {
+            "endpoint": {"actions": ["create"], "after": "private-output", "after_sensitive": True},
+        }
+        body = unescape(self.preview().log("gh")[0][4])
+        self.assertIn('**Update** <code>"example_widget.main"</code>', body)
+        self.assertIn("nodes[0].size", body)
+        self.assertIn('<code>"small"</code> → <code>"large"</code>', body)
+        self.assertIn("→ _known after apply_", body)
+        self.assertIn("→ _absent_", body)
+        self.assertIn('Create root output <code>"endpoint"</code>', body)
+        for secret in ("old-secret", "new-secret", "private-output"):
+            self.assertNotIn(secret, body)
+
     def test_a_change_outside_the_stacks_ownership_is_previewed_as_blocked_with_the_reason(self):
         from plan_policy import HOSTING_APPLY_BLOCK
         from test_website_hosting_plan import resource
