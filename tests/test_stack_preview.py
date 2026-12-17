@@ -373,6 +373,70 @@ NEW_ENTRY = {
 class NewStackPreviewTests(PreviewHarness):
     proposed = {**REGISTRY, NEW_STACK: NEW_ENTRY}
 
+    def test_defaults_reject_collisions_and_rebinding_before_planning(self):
+        for name, entry, reason in (
+            (NEW_STACK, {**NEW_ENTRY, "root": REGISTRY[ZONE_STACK]["root"]}, "root"),
+            (NEW_STACK, {**NEW_ENTRY, "state_identity": REGISTRY[ZONE_STACK]["state_identity"]}, "state_identity"),
+            (NEW_STACK, {**NEW_ENTRY, "credential_profile": "github-repositories"}, "credential_profile"),
+            (ZONE_STACK, NEW_ENTRY, "binding"),
+        ):
+            with self.subTest(reason=reason):
+                checked = self.run_script("select", TEST_PR_REGISTRY=json.dumps({**REGISTRY, name: entry}),
+                                          **self.defaults())
+                self.assertNotEqual(checked.returncode, 0)
+                self.assertIn(reason, checked.stderr)
+
+    def test_custom_default_selects_only_trusted_plan_environment(self):
+        config = self.folder / "custom.json"
+        config.write_text(json.dumps({
+            "stack_defaults": {"credential_profile": "example"},
+            "credential_profiles": {"example": {
+                "plan_environment": "isolated-plan", "apply_environment": "isolated-deploy",
+                "variables": {"EXAMPLE_TOKEN": "SERVICE_TOKEN"},
+            }},
+        }))
+        entry = {"root": NEW_ENTRY["root"], "state_identity": NEW_ENTRY["state_identity"]}
+        checked = self.run_script("select", TEST_PR_REGISTRY=json.dumps({**REGISTRY, NEW_STACK: entry}),
+                                  OPENTOFU_CLIENT_CONFIG=str(config))
+        self.assertEqual(checked.returncode, 0, checked.stderr)
+        self.assertEqual(self.matrix()[NEW_STACK]["plan_environment"], "isolated-plan")
+        self.assertNotIn("isolated-deploy", self.outputs()["matrix"])
+
+    def test_privileged_profile_cannot_be_selected_without_a_default(self):
+        config = self.folder / "custom.json"
+        profile = {"plan_environment": "isolated-plan", "apply_environment": "isolated-deploy",
+                   "variables": {}}
+        config.write_text(json.dumps({"credential_profiles": {"privileged": profile}}))
+        registry = {**REGISTRY, NEW_STACK: {**NEW_ENTRY, "credential_profile": "privileged"}}
+        checked = self.run_script("select", TEST_PR_REGISTRY=json.dumps(registry),
+                                  OPENTOFU_CLIENT_CONFIG=str(config))
+        self.assertEqual(checked.returncode, 0, checked.stderr)
+        self.assertNotIn(NEW_STACK, self.matrix())
+        self.assertNotIn("isolated-plan", self.outputs()["matrix"])
+
+    def test_plan_environment_cannot_reuse_a_deployment_environment(self):
+        config = self.folder / "custom.json"
+        config.write_text(json.dumps({"credential_profiles": {"example": {
+            "plan_environment": "tofu-apply", "apply_environment": "isolated-deploy", "variables": {},
+        }}}))
+        checked = self.run_script("select", OPENTOFU_CLIENT_CONFIG=str(config))
+        self.assertNotEqual(checked.returncode, 0)
+        self.assertIn("separate", checked.stderr)
+
+    def defaults(self):
+        path = self.folder / "defaults.json"
+        path.write_text('{"stack_defaults":{"credential_profile":"cloudflare-zone"}}')
+        return {"OPENTOFU_CLIENT_CONFIG": str(path)}
+
+    def test_minimal_registration_inherits_the_base_profile_once(self):
+        entry = {key: NEW_ENTRY[key] for key in ("root", "state_identity")}
+        checked = self.run_script("select", TEST_PR_REGISTRY=json.dumps({**REGISTRY, NEW_STACK: entry}),
+                                  **self.defaults())
+        self.assertEqual(checked.returncode, 0, checked.stderr)
+        self.assertEqual(self.outputs()["count"], "3")
+        self.assertEqual(self.matrix()[NEW_STACK]["credential_profile"], "cloudflare-zone")
+        self.assertEqual(self.matrix()[NEW_STACK]["plan_environment"], "tofu-plan")
+
     def test_new_stack_from_the_test_merge_registry_is_planned_with_plan_credentials(self):
         checked = self.run_script("select")
         self.assertEqual(checked.returncode, 0, checked.stderr)
@@ -727,6 +791,25 @@ class PolicyFirstPreviewTests(PreviewHarness):
         self.assertIn("land the policy change first", checked.stderr)
         self.assertIn(f"`{new_file}`", self.published_body())
 
+    def test_registration_and_client_settings_must_land_separately(self):
+        checked = self.select_with_changes(
+            "opentofu-client.json", "opentofu-stacks.json",
+            TEST_PR_REGISTRY=json.dumps({**REGISTRY, NEW_STACK: NEW_ENTRY}),
+        )
+        self.assertIn("land the policy change first", checked.stderr)
+        self.assertIn("`opentofu-stacks.json`", self.published_body())
+
+    def test_policy_first_precedes_validation_against_the_old_default(self):
+        config = self.folder / "client.json"
+        config.write_text('{"stack_defaults":{"credential_profile":"cloudflare-zone"}}')
+        proposed = {**REGISTRY, NEW_STACK: {**NEW_ENTRY, "credential_profile": "new-profile"}}
+        checked = self.select_with_changes(
+            "opentofu-client.json", ZONE_FILE, OPENTOFU_CLIENT_CONFIG=str(config),
+            TEST_PR_REGISTRY=json.dumps(proposed),
+        )
+        self.assertIn("land the policy change first", checked.stderr)
+        self.assertFalse((self.folder / "output").exists())
+
     def test_a_rename_counts_on_both_sides(self):
         checked = self.select_with_changes({"filename": WORKFLOW_FILE, "previous_filename": ZONE_FILE})
         self.assertIn("land the policy change first", checked.stderr)
@@ -799,6 +882,11 @@ class PolicyFirstPreviewTests(PreviewHarness):
         )
         self.assertIn("land the policy change first", checked.stderr)
         self.assertIn(f"`{ZONE_FILE}`", self.published_body())
+
+    def test_a_rename_without_its_original_path_fails_closed(self):
+        checked = self.select_with_changes({"filename": "notes.md", "status": "renamed"}, ZONE_FILE)
+        self.assertNotEqual(checked.returncode, 0)
+        self.assertFalse((self.folder / "output").exists())
 
     def test_an_incomplete_file_list_fails_closed(self):
         checked = self.select_with_changes(WORKFLOW_FILE, pull={"changed_files": 3001})

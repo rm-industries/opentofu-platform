@@ -133,6 +133,8 @@ jobs:
       - name: Apply the saved plan or verify Deploy credentials
         env:
           GH_TOKEN: ${{ github.token }}
+          B2_STATE_ENDPOINT: ${{ vars.B2_STATE_ENDPOINT }}
+          B2_STATE_REGION: ${{ vars.B2_STATE_REGION }}
           R2_STATE_ENDPOINT: ${{ vars.R2_STATE_ENDPOINT }}
           R2_STATE_REGION: ${{ vars.R2_STATE_REGION }}
           TF_VAR_cloudflare_account_id: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
@@ -141,6 +143,7 @@ jobs:
           PLAN_RUN_ID: ${{ inputs.plan_run_id }}
           PLAN_ARTIFACT_ID: ${{ inputs.plan_artifact_id }}
           ALLOW_DELETE: ${{ inputs.allow_delete }}
+          OPENTOFU_CREDENTIALS: ${{ vars.OPENTOFU_CREDENTIAL_SOURCE == 'github-environment' && secrets.OPENTOFU_CREDENTIALS || '' }}
           CREDENTIAL_SOURCE: ${{ vars.OPENTOFU_CREDENTIAL_SOURCE }}
           OP_ENVIRONMENT_ID: ${{ vars.OP_ENVIRONMENT_ID }}
           OP_SERVICE_ACCOUNT_TOKEN: ${{ vars.OPENTOFU_CREDENTIAL_SOURCE == 'onepassword-service-account' && secrets.OP_SERVICE_ACCOUNT_TOKEN || '' }}
@@ -149,7 +152,6 @@ jobs:
           if [[ "$VERIFY_CREDENTIALS_ONLY" == true ]]; then
             test "$GITHUB_EVENT_NAME" = workflow_dispatch
             test -z "$PLAN_RUN_ID" && test -z "$PLAN_ARTIFACT_ID" && test "$ALLOW_DELETE" = false || exit 1
-            test "$CREDENTIAL_SOURCE" = onepassword-service-account
             python3 .opentofu-platform/.github/ci/deployment.py current-main
             unset GH_TOKEN
             bash .opentofu-platform/.github/ci/with-stack-credentials.sh write bash .opentofu-platform/.github/ci/verify-stack.sh
@@ -160,13 +162,23 @@ jobs:
 
   verify:
     needs: [platform, apply]
-    if: ${{ !inputs.verify_credentials_only }}
+    if: >-
+      ${{ !cancelled() && !inputs.verify_credentials_only && needs.platform.result == 'success' &&
+      (needs.apply.result == 'success' || (github.event_name == 'push' && needs.apply.result == 'failure')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     environment: ${{ inputs.plan_environment }}
     permissions:
       contents: read
     steps:
+      - name: Report the stack outcome before read-only verification
+        env:
+          APPLY_RESULT: ${{ needs.apply.result }}
+        run: |
+          printf '### Stack `%s` · apply job %s\n' "$STACK_ID" "$APPLY_RESULT" >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$APPLY_RESULT" != success ]]; then
+            echo 'Operator recovery required. Review the fresh plan below and obtain new approval before applying remaining changes. Do not replay the saved plan or roll back automatically.' >> "$GITHUB_STEP_SUMMARY"
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -187,13 +199,21 @@ jobs:
         with:
           version: '2.42.0'
       - name: Verify zero changes with a fresh read-only plan
+        id: verification
         env:
+          B2_STATE_ENDPOINT: ${{ vars.B2_STATE_ENDPOINT }}
+          B2_STATE_REGION: ${{ vars.B2_STATE_REGION }}
           R2_STATE_ENDPOINT: ${{ vars.R2_STATE_ENDPOINT }}
           R2_STATE_REGION: ${{ vars.R2_STATE_REGION }}
           TF_VAR_cloudflare_account_id: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           ORGANIZATION_BILLING_EMAIL: ${{ vars.ORGANIZATION_BILLING_EMAIL }}
           TF_VAR_cloudflare_zone_id: ${{ vars.CLOUDFLARE_ZONE_ID }}
+          OPENTOFU_CREDENTIALS: ${{ vars.OPENTOFU_CREDENTIAL_SOURCE == 'github-environment' && secrets.OPENTOFU_CREDENTIALS || '' }}
           CREDENTIAL_SOURCE: ${{ vars.OPENTOFU_CREDENTIAL_SOURCE }}
           OP_ENVIRONMENT_ID: ${{ vars.OP_ENVIRONMENT_ID }}
           OP_SERVICE_ACCOUNT_TOKEN: ${{ vars.OPENTOFU_CREDENTIAL_SOURCE == 'onepassword-service-account' && secrets.OP_SERVICE_ACCOUNT_TOKEN || '' }}
         run: bash .opentofu-platform/.github/ci/with-stack-credentials.sh read bash .opentofu-platform/.github/ci/verify-stack.sh
+      - name: Report incomplete verification
+        if: failure() && steps.verification.outcome != 'success'
+        run: |
+          echo "Operator recovery required for $STACK_ID. Generate and review fresh plans before further deployment." >> "$GITHUB_STEP_SUMMARY"

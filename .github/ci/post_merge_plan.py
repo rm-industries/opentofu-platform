@@ -6,6 +6,7 @@ Usage: post_merge_plan.py MODE PRIVATE_DIR [ARTIFACT_DIR]
 - `save`: the post-merge saved plan. Writes the provenance and applicable plan to ARTIFACT_DIR, and the policy
   output.
 - `verify`: the read-only check after an apply. Fails when the fresh plan has any difference. Writes nothing.
+- `drift`: report scheduled differences without saving evidence.
 - `local`: a plan on an operator's machine (scripts/local-plan.sh). Writes nothing.
 """
 
@@ -16,12 +17,13 @@ import shutil
 import sys
 
 from deployment import DeploymentError, record
-from plan_policy import PROFILES, rollout_policy
+from plan_policy import profile_settings, rollout_policy
 from stacks import load_stacks
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 from plan_fingerprint import fingerprint, read_plan
 from plan_rendering import PreviewError, render
+from reviewed_plan import render_output_changes
 
 
 def output(name, value):
@@ -41,7 +43,8 @@ class Mode:
 SAVE = Mode("saved plan", saves_artifact=True)
 VERIFY = Mode("verify", require_no_changes=True)
 LOCAL = Mode("local plan")
-MODES = {"save": SAVE, "verify": VERIFY, "local": LOCAL}
+DRIFT = Mode("drift")
+MODES = {"drift": DRIFT, "save": SAVE, "verify": VERIFY, "local": LOCAL}
 
 
 def classify(private_directory, mode, artifact_directory=None):
@@ -55,8 +58,15 @@ def classify(private_directory, mode, artifact_directory=None):
     policy = rollout_policy(plan, profile)
     applicable = policy in {"routine", "delete", "repository-risk"}
 
-    if mode.require_no_changes and policy != "no-changes":
-        raise PreviewError("Fresh read-only verification found differences.")
+    if mode is DRIFT:
+        if plan.get("errored") or plan.get("complete") is False or plan.get("deferred_changes"):
+            raise PreviewError("The scheduled plan is incomplete.")
+        status = "Clean" if policy == "no-changes" and not plan.get("resource_drift") else "Changed"
+        preview = render(path, profile=profile)
+        print(f"### {status} — `{stack_id}`\n")
+        print(preview)
+        print(render_output_changes(plan))
+        return
 
     print(f"### OpenTofu {mode.title} for `{stack_id}`\n")
     if applicable:
@@ -68,12 +78,10 @@ def classify(private_directory, mode, artifact_directory=None):
             pass
 
     if applicable and plan.get("output_changes"):
-        from reviewed_plan import render_output_changes
-
         print(render_output_changes(plan))
 
     if policy == "blocked":
-        print(PROFILES[profile].block_reason or (
+        print(profile_settings(profile).block_reason or (
             "Apply is blocked. This plan contains unsupported operations, replacements, or state drift."
         ))
     elif policy == "no-changes":
@@ -81,13 +89,16 @@ def classify(private_directory, mode, artifact_directory=None):
     elif policy == "repository-risk":
         print("This plan requires explicit repository-risk opt-in in the matching PR.")
     elif policy == "delete":
-        print(PROFILES[profile].delete_notice)
+        print(profile_settings(profile).delete_notice)
+    if mode.require_no_changes and policy != "no-changes":
+        raise PreviewError("Fresh read-only verification found differences.")
+
     if not mode.saves_artifact:
         return
 
     # A zero-change or blocked plan still records that it observed newer state.
     digest = None
-    if applicable:
+    if applicable or policy == "no-changes":
         try:
             digest = fingerprint(path, stack["state_identity"], os.environ["TF_VAR_shared_state_passphrase"], profile)
         except PreviewError:

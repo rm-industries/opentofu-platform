@@ -3,9 +3,9 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
-expected_version=$(cat .opentofu-version)
+expected_version=${1:-$(cat .opentofu-version)}
 if [[ "$(tofu version -json | jq -r .terraform_version)" != "$expected_version" ]]; then
-  echo "Use OpenTofu $expected_version from .opentofu-version." >&2
+  echo "Use OpenTofu $expected_version for this check." >&2
   exit 1
 fi
 fixture=$(mktemp -d)
@@ -75,7 +75,7 @@ printf 'verification = "fixture-secret-after"\nordinary = "fixture-public-after"
 scripts/run-private-tofu-plan.sh "$fixture/config" "$fixture/private" > "$fixture/wrapper.log" 2>&1 ||
   { echo "Native OpenTofu preview failed against disposable state." >&2; exit 1; }
 
-python3 - "$fixture" <<'PY'
+python3 - "$fixture" "$expected_version" <<'PY'
 import json
 import os
 from pathlib import Path
@@ -100,6 +100,7 @@ for value in ordinary:
 # Adapt terraform_data's shape to the Cloudflare fields using OpenTofu's actual sensitivity masks.
 # The records are TXT records the zone stack owns, at the apex and at _dmarc.
 plan = json.loads(raw)
+assert plan["terraform_version"] == sys.argv[2]
 names = {"ordinary": "example.com", "verification": "_dmarc.example.com"}
 for resource in plan["resource_changes"]:
     resource.update(type="cloudflare_dns_record", address=resource["address"].replace("terraform_data.", "cloudflare_dns_record."))
@@ -139,6 +140,24 @@ for actions in (["delete"], ["delete", "create"], ["create", "delete"]):
     assert "explicit confirmation" in summary
     assert json.loads((artifact / "provenance.json").read_text())["policy"] == "delete"
     assert (artifact / "plan.tfplan").read_bytes() == binary
+
+# Render the full native plan through a custom profile.
+repository = fixture / "repository"
+(repository / "opentofu-client.json").write_text(json.dumps({
+    "stack_defaults": {"credential_profile": "example"},
+    "credential_profiles": {"example": {
+        "plan_environment": "example-plan", "apply_environment": "example-apply", "variables": {},
+    }},
+}))
+(repository / "opentofu-stacks.json").write_text(json.dumps({
+    "fixture-zone": {"root": "stacks/fixture", "state_identity": "fixture-state"},
+}))
+(private / "plan.json").write_text(raw)
+artifact = fixture / "generic"
+summary = subprocess.check_output([*runner, str(artifact)], text=True, env=env)
+assert json.loads((artifact / "provenance.json").read_text())["policy"] == "routine"
+assert (artifact / "plan.tfplan").read_bytes() == binary
+assert all(value not in summary for value in secrets)
 
 PY
 

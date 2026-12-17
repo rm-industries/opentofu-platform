@@ -1,6 +1,6 @@
 """Each credential profile's ownership boundary, apply rules and preview layout, in one table.
 
-Adding a profile means adding one `StackProfile` entry to `PROFILES`. Every policy site reads it: the rollout
+Custom profiles use the generic reviewed-plan rules. Every policy site reads it: the rollout
 policy, the reviewed apply check, the post-merge plan summary, the PR preview and the plan renderer.
 """
 
@@ -343,8 +343,8 @@ StackProfile = namedtuple("StackProfile", [
     "block_reason", "delete_notice",
     # Preview layout: per-type renderers, whether replacements use them, and the table for everything else.
     "renderers", "renders_replacements", "table_type", "table_fields", "no_changes",
-    # Unknown values: the bound exceptions, and whether nested computed unknowns are dropped.
-    "unknown_bindings", "computed_nested_unknowns",
+    # Unknown values: the profile-specific reference bindings.
+    "unknown_bindings",
 ])
 
 PROFILES = {
@@ -355,7 +355,7 @@ PROFILES = {
         block_reason=None, delete_notice="This plan requires explicit confirmation for the high-impact changes.",
         renderers=ZONE_RENDERERS, renders_replacements=False,
         table_type="cloudflare_dns_record", table_fields=FIELDS, no_changes="No DNS changes.",
-        unknown_bindings=(), computed_nested_unknowns=False,
+        unknown_bindings=(),
     ),
     "github-repositories": StackProfile(
         # repository-risk covers the repositories themselves and output deletes. Deletes inside a repository and
@@ -366,7 +366,7 @@ PROFILES = {
         block_reason=GITHUB_APPLY_BLOCK, delete_notice="This plan requires explicit opt-in for the high-impact changes.",
         renderers={}, renders_replacements=False,
         table_type="github_repository", table_fields=GITHUB_FIELDS, no_changes="No GitHub changes.",
-        unknown_bindings=(), computed_nested_unknowns=False,
+        unknown_bindings=(),
     ),
     "website-hosting": StackProfile(
         # Deleting or replacing hosting resources needs the delete opt-in, which only the automatic apply after a
@@ -382,15 +382,30 @@ PROFILES = {
         ),
         renderers=HOSTING_RENDERERS, renders_replacements=True,
         table_type="cloudflare_dns_record", table_fields=FIELDS, no_changes="No website hosting changes.",
-        unknown_bindings=HOSTING_UNKNOWN_BINDINGS, computed_nested_unknowns=True,
+        unknown_bindings=HOSTING_UNKNOWN_BINDINGS,
     ),
 }
+
+
+GENERIC = StackProfile(
+    owned=None, risk_policy="delete", resource_risk_policy=None,
+    apply_policies={"routine", "delete"}, manual_apply=True, manual_delete_block=None,
+    unsupported_apply=UNSUPPORTED_APPLY, block_reason=None,
+    delete_notice="This plan requires explicit confirmation for the high-impact changes.",
+    renderers={}, renders_replacements=False, table_type=None, table_fields=(), no_changes="No changes.",
+    unknown_bindings=(),
+)
+
+
+def profile_settings(profile):
+    """Resolve layout and apply rules after credential registration."""
+    return PROFILES.get(profile, GENERIC)
 
 
 def owns(profile, plan, resource):
     """Whether the profile owns every side of a resource change: the before values of what it deletes or
     updates, and the planned values of what it creates or updates."""
-    owned = PROFILES[profile].owned
+    owned = profile_settings(profile).owned
     if owned is None:
         return True
     change = resource["change"]

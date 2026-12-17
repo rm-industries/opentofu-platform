@@ -8,9 +8,9 @@
 # way CI loads them: `op run --environment` starts the platform's credential loader, which runs the private plan,
 # and only the sanitized rendering is printed. Nothing is read from an env file or sourced as shell.
 #
-# The plan GitHub environment's non-secret variables (R2_STATE_ENDPOINT, TF_VAR_cloudflare_account_id,
+# The plan GitHub environment's non-secret variables (state endpoint and region, TF_VAR_cloudflare_account_id,
 # TF_VAR_cloudflare_zone_id and ORGANIZATION_BILLING_EMAIL) come from this shell when exported, and otherwise from
-# the client repository's `tofu-plan` GitHub environment through `gh`. The repository is OPENTOFU_CLIENT_REPOSITORY
+# the selected profile's plan GitHub environment through `gh`. The repository is OPENTOFU_CLIENT_REPOSITORY
 # (owner/name) or the one `gh repo view` finds in the client checkout.
 #
 # 1Password must answer within LOCAL_PLAN_OP_TIMEOUT seconds (default 45). A locked app or a missing sign-in
@@ -31,14 +31,14 @@ fail() {
 # Stages that run inside `op run`. They are not part of the command's interface: each refuses to run unless the
 # outer stage's marker, a random value in its private directory, matches LOCAL_PLAN_STAGE. Every value that decides
 # what runs comes from the arguments, never from the environment `op run` loads.
-# Arguments: PRIVATE_DIR CLIENT STACK_ID STACK_ROOT CREDENTIAL_PROFILE
+# Arguments: PRIVATE_DIR CLIENT STACK_ID STACK_ROOT CREDENTIAL_PROFILE CREDENTIAL_STAGE
 internal_stage() {
   set +x
   local marker=
   [[ -n "${1:-}" && -f "$1/stage" ]] && marker=$(< "$1/stage")
   [[ -n "$marker" && "${LOCAL_PLAN_STAGE:-}" == "$marker" ]] ||
     fail 'This is an internal stage of local-plan.sh. Run: local-plan.sh STACK_ID [OP_ENVIRONMENT_ID]'
-  (( $# == 5 )) || fail 'The internal stage of local-plan.sh got the wrong arguments.'
+  (( $# == 6 )) || fail 'The internal stage of local-plan.sh got the wrong arguments.'
   private_dir=$1
   cd "$2"
   export OPENTOFU_CLIENT_ROOT="$2" STACK_ID="$3" STACK_ROOT="$4" CREDENTIAL_PROFILE="$5"
@@ -51,7 +51,8 @@ case "${1:-}" in
     internal_stage "$@"
     # 1Password answered and loaded the Environment. The watchdog stops timing here.
     : > "$private_dir/ready"
-    exec "${clean_bash[@]}" "$platform/.github/ci/with-stack-credentials.sh" loaded read \
+    stage=$6
+    exec "${clean_bash[@]}" "$platform/.github/ci/with-stack-credentials.sh" "$stage" read \
       "${clean_bash[@]}" "$script" --plan "$@"
     ;;
   --plan)
@@ -107,10 +108,23 @@ stack_root=$(sed -n 's/^root=//p' "$private_dir/stack")
 credential_profile=$(sed -n 's/^credential_profile=//p' "$private_dir/stack")
 
 # The plan GitHub environment's non-secret variables, as NAME_HERE:NAME_ON_GITHUB.
-plan_variables=(
-  R2_STATE_ENDPOINT:R2_STATE_ENDPOINT TF_VAR_cloudflare_account_id:CLOUDFLARE_ACCOUNT_ID
-  TF_VAR_cloudflare_zone_id:CLOUDFLARE_ZONE_ID ORGANIZATION_BILLING_EMAIL:ORGANIZATION_BILLING_EMAIL
-)
+plan_environment=$(sed -n 's/^plan_environment=//p' "$private_dir/stack")
+plan_variables=()
+case "$credential_profile" in
+  website-hosting) plan_variables+=(TF_VAR_cloudflare_account_id:CLOUDFLARE_ACCOUNT_ID TF_VAR_cloudflare_zone_id:CLOUDFLARE_ZONE_ID) ;;
+  cloudflare-zone) plan_variables+=(TF_VAR_cloudflare_zone_id:CLOUDFLARE_ZONE_ID) ;;
+  github-repositories)
+    if [[ "$stack_id" == github-organization ]]; then
+      plan_variables+=(ORGANIZATION_BILLING_EMAIL:ORGANIZATION_BILLING_EMAIL)
+    fi
+    ;;
+esac
+if [[ -z "${R2_STATE_ENDPOINT:-}" && -z "${B2_STATE_ENDPOINT:-}" ]]; then
+  plan_variables+=(R2_STATE_ENDPOINT:R2_STATE_ENDPOINT B2_STATE_ENDPOINT:B2_STATE_ENDPOINT)
+fi
+if [[ -z "${R2_STATE_ENDPOINT:-}" ]]; then
+  plan_variables+=(B2_STATE_REGION:B2_STATE_REGION)
+fi
 missing=()
 for pair in "${plan_variables[@]}"; do
   name=${pair%%:*}
@@ -118,14 +132,14 @@ for pair in "${plan_variables[@]}"; do
 done
 if (( ${#missing[@]} )); then
   names=$(printf '%s, ' "${missing[@]%%:*}")
-  unavailable="Could not read the tofu-plan GitHub environment's variables for the client repository with gh, so ${names%, } are not set. Export them, or run gh auth login and check that the client repository (OPENTOFU_CLIENT_REPOSITORY, or the checkout's GitHub remote) has a tofu-plan environment."
+  unavailable="Could not read the $plan_environment GitHub environment's variables for the client repository with gh, so ${names%, } are not set. Export them, or run gh auth login and check that the client repository (OPENTOFU_CLIENT_REPOSITORY, or the checkout's GitHub remote) has a $plan_environment environment."
   repository=${OPENTOFU_CLIENT_REPOSITORY:-}
   if [[ -z "$repository" ]]; then
     repository=$(cd "$client" && gh repo view --json nameWithOwner --jq .nameWithOwner 2> /dev/null) ||
       fail "$unavailable"
   fi
   [[ "$repository" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || fail "$unavailable"
-  gh api "repos/$repository/environments/tofu-plan/variables?per_page=30" --paginate --slurp \
+  gh api "repos/$repository/environments/$plan_environment/variables?per_page=30" --paginate --slurp \
     > "$private_dir/variables.json" 2> /dev/null || fail "$unavailable"
   for pair in "${missing[@]}"; do
     value=$(python3 -c '
@@ -139,10 +153,11 @@ print(values[0] if values else "")
   done
 fi
 
-# The loader accepts only a 1Password source. A local run is one: op run loads the same Environment CI reads.
+# Local planning always uses the operator's 1Password session.
 export R2_STATE_REGION="${R2_STATE_REGION:-auto}"
 # CI's loader receives only the loaded Environment's values.
-unset OP_SERVICE_ACCOUNT_TOKEN R2_STATE_ACCESS_KEY_ID R2_STATE_SECRET_ACCESS_KEY TOFU_STATE_PASSPHRASE \
+unset OP_SERVICE_ACCOUNT_TOKEN B2_STATE_ACCESS_KEY_ID B2_STATE_SECRET_ACCESS_KEY \
+  R2_STATE_ACCESS_KEY_ID R2_STATE_SECRET_ACCESS_KEY TOFU_STATE_PASSPHRASE \
   CLOUDFLARE_API_TOKEN GITHUB_APP_ID GITHUB_APP_INSTALLATION_ID GITHUB_APP_PRIVATE_KEY_PEM
 
 # The marker that lets the internal stages run.
@@ -155,7 +170,8 @@ locked="1Password is locked or not signed in, or cannot open Environment $enviro
 cd "$client"
 # Job control gives `op` its own process group, so stop() reaches everything it starts.
 set -m
-op run --environment "$environment_id" -- "${clean_bash[@]}" "$script" --loaded \
+python3 -I "$platform/.github/ci/provider_credentials.py" local "$credential_profile" "$environment_id" "$private_dir/ready" \
+  "${clean_bash[@]}" "$script" --loaded \
   "$private_dir" "$client" "$stack_id" "$stack_root" "$credential_profile" &
 pid=$!
 set +m

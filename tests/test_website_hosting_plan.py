@@ -577,15 +577,13 @@ class HostingPolicyTest(unittest.TestCase):
                 with self.assertRaisesRegex(PreviewError, "unknown material values"):
                     self.fingerprint(data)
 
-    def test_only_the_website_hosting_stack_drops_computed_nested_unknowns(self):
-        from plan_fingerprint import PreviewError
-
+    def test_schema_identifies_nested_computed_values_across_profiles(self):
         data = creation_plan()
         data["resource_changes"] = [item for item in data["resource_changes"] if item["type"] == "cloudflare_ruleset"]
         self.assertEqual(len(self.fingerprint(data)), 64)
         for profile in ("cloudflare-zone", "github-repositories", None):
-            with self.subTest(profile), self.assertRaisesRegex(PreviewError, "unknown material values"):
-                self.fingerprint(data, profile)
+            with self.subTest(profile):
+                self.assertEqual(self.fingerprint(data, profile), self.fingerprint(data))
 
     def test_an_unknown_configured_redirect_setting_is_blocked(self):
         from plan_policy import rollout_policy

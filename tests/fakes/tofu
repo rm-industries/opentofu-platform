@@ -9,31 +9,56 @@ import os
 from pathlib import Path
 import sys
 
+if os.environ.get("CREDENTIAL_PROFILE") == "example" and "FAKE_LOGS" not in os.environ:
+    if os.environ.get("EXAMPLE_TOKEN") != "fixture-plan-token" or {"SERVICE_TOKEN", "DEPLOY_TOKEN"} & os.environ.keys():
+        sys.exit("fake tofu: incorrect plan mapping")
+    os.environ["FAKE_LOGS"] = os.environ["HOME"]
+    os.environ["FAKE_TOFU_PLANS"] = str(Path.home() / "plans.json")
+
 arguments = sys.argv[1:]
 if not arguments or not arguments[0].startswith("-chdir="):
     sys.exit("fake tofu: expected -chdir")
 stack = Path(arguments[0].split("=", 1)[1]).resolve()
 command = arguments[1]
-with open(os.path.join(os.environ["FAKE_LOGS"], "tofu.log"), "a") as log:
+# Custom profiles drop FAKE_* variables. The harness keeps its summary beside the fixtures.
+logs = Path(os.environ["FAKE_LOGS"]) if "FAKE_LOGS" in os.environ else Path(os.environ["GITHUB_STEP_SUMMARY"]).parent
+with (logs / "tofu.log").open("a") as log:
     print(json.dumps({
         "stack": str(stack), "command": command, "state_endpoint": os.environ.get("AWS_ENDPOINT_URL_S3"),
+        "state_region": os.environ.get("AWS_REGION"),
         "zone_id": os.environ.get("TF_VAR_cloudflare_zone_id"),
     }), file=log)
-if os.environ.get("AWS_ACCESS_KEY_ID") != "fixture-state-key" or not os.environ.get("TF_VAR_shared_state_passphrase"):
+if any(f"{backend}_STATE_{name}" in os.environ for backend in ("R2", "B2")
+       for name in ("ACCESS_KEY_ID", "SECRET_ACCESS_KEY")) or "TOFU_STATE_PASSPHRASE" in os.environ:
+    sys.exit("fake tofu: raw state credentials escaped the loader")
+if (os.environ.get("AWS_ACCESS_KEY_ID") != "fixture-state-key"
+        or os.environ.get("AWS_SECRET_ACCESS_KEY") != "fixture-state-secret"
+        or os.environ.get("TF_VAR_shared_state_passphrase") != "fixture-state-passphrase"):
     sys.exit("fake tofu: the state credentials were not loaded")
-plans = json.loads(Path(os.environ["FAKE_TOFU_PLANS"]).read_text())
+plans = json.loads(Path(os.environ.get("FAKE_TOFU_PLANS", logs / "plans.json")).read_text())
 matches = [root for root in plans if stack.as_posix().endswith("/" + root)]
 if len(matches) != 1:
     sys.exit(f"fake tofu: no fixture plan for {stack}")
 plan = plans[matches[0]]
+applied = logs / (stack.name + ".applied")
+if stack.name == "widgets" and os.environ.get("EXAMPLE_TOKEN") != "fixture-cloudflare-token":
+    sys.exit("fake tofu: missing widget credential")
 if command == "init":
     pass
 elif arguments[1:4] == ["providers", "schema", "-json"]:
     print(json.dumps({"format_version": "1.0", "provider_schemas": plan.get("_provider_schemas", {})}))
 elif command == "plan":
+    if applied.exists():
+        plan = {**plan, "resource_changes": [], "output_changes": {}}
     saved = next(argument.split("=", 1)[1] for argument in arguments if argument.startswith("-out="))
     data = base64.b64encode(json.dumps(plan).encode()).decode()
     Path(saved).write_text(json.dumps({"encryption_version": "v0", "encrypted_data": data}))
+elif command == "apply":
+    if stack.name != "widgets" and os.environ.get("CLOUDFLARE_API_TOKEN") != "fixture-cloudflare-token":
+        sys.exit("fake tofu: missing deployment token")
+    if json.loads(base64.b64decode(json.loads(Path(arguments[-1]).read_text())["encrypted_data"])) != plan:
+        sys.exit("fake tofu: wrong saved plan")
+    applied.touch()
 elif command == "show":
     saved = json.loads(Path(arguments[-1]).read_text())
     shown = json.loads(base64.b64decode(saved["encrypted_data"]))

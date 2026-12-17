@@ -77,7 +77,7 @@ class RegistryTest(GeneratedRepository):
                                             "quuxgarden-website"])
 
 
-class CallersTest(unittest.TestCase):
+class CallersTest(GeneratedRepository):
     def test_the_callers_are_the_sample_clients_callers_at_the_requested_tag(self):
         files = generate()
         sample = ROOT / "examples/client/.github/workflows"
@@ -112,9 +112,17 @@ class CallersTest(unittest.TestCase):
         validate = load(text)
         self.assertEqual(validate["on"], {"pull_request": None})
         self.assertEqual(validate["permissions"], {"contents": "read"})
-        self.assertEqual(sorted(validate["jobs"]), ["formatting-and-opentofu", "secret-scanning", "stack-guards"])
+        self.assertEqual(sorted(validate["jobs"]),
+                         ["formatting-and-opentofu", "platform-upgrade", "secret-scanning", "stack-guards"])
         self.assertNotIn("secrets.", text)
-        self.assertNotIn("rm-industries/opentofu-platform", text)
+        upgrade = validate["jobs"]["platform-upgrade"]
+        self.assertNotIn("environment", upgrade)
+        self.assertEqual(upgrade["permissions"], {})
+        checkout, sample = upgrade["steps"]
+        self.assertEqual(checkout["with"]["repository"], "rm-industries/opentofu-platform")
+        self.assertEqual(checkout["with"]["ref"], "${{ needs.stack-guards.outputs.proposed }}")
+        self.assertEqual(str(checkout["with"]["persist-credentials"]).lower(), "false")
+        self.assertEqual(sample["run"], "python3 -m unittest discover -s tests -p test_sample_client.py")
         # Every action is pinned by SHA, at the same commit the platform's own validation uses.
         platform = (ROOT / ".github/workflows/validate.yml").read_text()
         uses = re.findall(r"uses: (\S+)", text)
@@ -126,6 +134,21 @@ class CallersTest(unittest.TestCase):
                      "gitleaks"):
             self.assertIn(step, text)
         self.assertIn("tofu_version_file: .opentofu-version", text)
+
+    def test_upgrade_requires_one_exact_ref_for_every_caller(self):
+        for ref in (TAG, "a" * 40):
+            result = subprocess.run([sys.executable, "tests/platform_ref.py"], cwd=self.write(generate(tag=ref)),
+                                    capture_output=True, text=True, check=True)
+            self.assertEqual(result.stdout.strip(), "refs/tags/" + ref if ref == TAG else ref)
+        for ref in ("main", "v1", "v1.2.3", "a" * 40):
+            with self.subTest(ref=ref):
+                files = generate()
+                path = ".github/workflows/opentofu-plan.yml"
+                files[path] = files[path].replace("@" + TAG, "@" + ref)
+                result = subprocess.run([sys.executable, "tests/platform_ref.py"], cwd=self.write(files),
+                                        capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("same exact", result.stderr)
 
     def test_a_new_push_cancels_the_pull_requests_superseded_validation(self):
         validate = load(generate()[".github/workflows/validate.yml"])
@@ -352,6 +375,17 @@ class StackGuardsTest(GeneratedRepository):
                 files = generate(website=website)
                 files[path] = token
                 self.assertRefused(files)
+
+    def test_inherited_hosting_profile_still_requires_the_deploy_secret(self):
+        files = generate(website=True)
+        registry = json.loads(files["opentofu-stacks.json"])
+        for entry in registry.values():
+            if entry["root"] == self.WEBSITE:
+                del entry["credential_profile"]
+        files["opentofu-stacks.json"] = json.dumps(registry)
+        files["opentofu-client.json"] = json.dumps({"stack_defaults": {"credential_profile": "website-hosting"}})
+        files[f"{self.WEBSITE}/github.tf"] = self.SECRET.sub("", files[f"{self.WEBSITE}/github.tf"])
+        self.assertRefused(files)
 
     def test_the_guards_refuse_a_hosting_stack_without_the_deploy_secret(self):
         files = generate(website=True)

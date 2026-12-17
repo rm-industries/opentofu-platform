@@ -38,7 +38,7 @@ class MergeApprovalTest(unittest.TestCase):
                 env={**os.environ, "GITHUB_OUTPUT": str(output)},
                 capture_output=True, text=True, check=True,
             )
-            self.assertIn("held for manual approval", result.stdout)
+            self.assertIn("held", result.stdout)
             self.assertEqual(output.read_text(), "authorized=false\n")
 
     def test_standard_merge_uses_real_parent_even_when_pull_base_is_old(self):
@@ -91,7 +91,7 @@ class MergeApprovalTest(unittest.TestCase):
             "actions/workflows/opentofu-preview.yml": {"id": 5, "path": approval.PREVIEW_WORKFLOW},
             "actions/runs/41": {
                 "id": 41, "workflow_id": 5, "path": approval.PREVIEW_WORKFLOW, "event": "push",
-                "status": "completed", "head_sha": base, "head_branch": "main", "run_attempt": 2,
+                "status": "completed", "conclusion": "success", "head_sha": base, "head_branch": "main", "run_attempt": 2,
                 "repository": {"id": 19}, "head_repository": {"id": 19}, "run_started_at": stamp,
                 "updated_at": published,
             },
@@ -117,6 +117,9 @@ class MergeApprovalTest(unittest.TestCase):
             pull = {"number": 79, "head": {"ref": "feature"}}
             self.assertEqual(approval.reviewed_preview("test/repo", pull, base, head, tree, stack, digest, now),
                              (datetime.fromisoformat(published), item["preview_id"]))
+            for fields in ({"conclusion": "failure"}, {"run_attempt": 3}):
+                with patch.dict(run, fields), self.assertRaises(approval.Hold):
+                    approval.reviewed_preview("test/repo", pull, base, head, tree, stack, digest, now)
             run["head_branch"] = "unrelated"
             with self.assertRaises(approval.Hold):
                 approval.reviewed_preview("test/repo", pull, base, head, tree, stack, digest, now)
@@ -150,6 +153,7 @@ class MergeApprovalTest(unittest.TestCase):
     def test_delete_and_repository_risk_require_exact_opt_in(self):
         for command, stack in (
             ("delete", ZONE_STACK), ("repository-risk", REPOSITORIES_STACK), ("delete", WEBSITE_STACK),
+            ("delete", "example"), ("repository-risk", "example"),
         ):
             with self.subTest(command=command):
                 self.check_exact_opt_in(command, stack)
@@ -183,6 +187,8 @@ class MergeApprovalTest(unittest.TestCase):
 
         self.assertIn("review", check(reviews=[review]))
         self.assertIn("author comment", check(comments=[comment]))
+        with patch.dict(pull, merged_by=reviewer), self.assertRaises(approval.Hold):
+            check(comments=[comment])
         for supplied in (
             {},
             {"reviews": [{**review, "body": "Approved"}]},
@@ -212,9 +218,13 @@ class NewStackAutoApplyTest(PreviewHarness):
     def test_matching_post_merge_plan_for_a_new_stack_is_authorized(self):
         self.check_authorization("routine")
 
+    def test_clean_stack_matches_clean_preview(self):
+        self.check_authorization("no-changes")
+
     def check_authorization(self, policy):
         digest = "e" * 64
-        result = {"tree": TREE, "status": "changes", "fingerprint": digest, "summary": "Create the stack's resources.",
+        status = "no-changes" if policy == "no-changes" else "changes"
+        result = {"tree": TREE, "status": status, "fingerprint": digest, "summary": "Stack preview.",
                   "delete": policy == "delete"}
         self.write_artifact(result, f"preview-12-1-{self.stack_id}")
         published = self.run_script("publish", "artifacts")
@@ -237,7 +247,7 @@ class NewStackAutoApplyTest(PreviewHarness):
             "actions/workflows/opentofu-preview.yml": {"id": 5, "path": approval.PREVIEW_WORKFLOW},
             "actions/runs/25": {
                 "id": 25, "workflow_id": 5, "path": approval.PREVIEW_WORKFLOW, "event": "pull_request_target",
-                "status": "completed", "head_sha": HEAD, "head_branch": "ticket/9", "pull_requests": [],
+                "status": "completed", "conclusion": "success", "head_sha": HEAD, "head_branch": "ticket/9", "pull_requests": [],
                 "run_attempt": 1, "repository": {"id": 321}, "head_repository": {"id": 321},
                 "run_started_at": started.isoformat(), "updated_at": posted.isoformat(),
             },
@@ -258,8 +268,11 @@ class NewStackAutoApplyTest(PreviewHarness):
             clock.now.return_value = now
             # post_merge_plan.py fingerprints with this same post-merge registry entry.
             self.assertEqual(load_stacks()[self.stack_id]["state_identity"], self.entry["state_identity"])
-            if policy == "routine":
-                self.assertIn("merged their own PR", approval.verify_approval(digest, "routine"))
+            if policy in ("routine", "no-changes"):
+                self.assertIn("merged their own PR", approval.verify_approval(digest, policy))
+                if policy == "routine":
+                    with self.assertRaisesRegex(approval.Hold, "fresh plan differs"):
+                        approval.verify_approval(digest, "no-changes")
             else:
                 # Without the exact opt-in line, the maintainer's own merge does not authorize it.
                 lookup = approval.paginated
@@ -312,7 +325,7 @@ class PagesOffApprovalTest(PreviewHarness):
             "actions/workflows/opentofu-preview.yml": {"id": 5, "path": approval.PREVIEW_WORKFLOW},
             "actions/runs/25": {
                 "id": 25, "workflow_id": 5, "path": approval.PREVIEW_WORKFLOW, "event": "pull_request_target",
-                "status": "completed", "head_sha": HEAD, "head_branch": "ticket/20", "pull_requests": [],
+                "status": "completed", "conclusion": "success", "head_sha": HEAD, "head_branch": "ticket/20", "pull_requests": [],
                 "run_attempt": 1, "repository": {"id": 321}, "head_repository": {"id": 321},
                 "run_started_at": started.isoformat(), "updated_at": posted.isoformat(),
             },

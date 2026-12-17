@@ -50,14 +50,38 @@ jobs:
 
   stack-guards:
     name: Stack guards
+    outputs:
+      proposed: ${{ steps.pin.outputs.proposed }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
+      - id: pin
+        run: |
+          ref=$(python3 tests/platform_ref.py)
+          # pull_request checks out the test merge. Its first parent is the trusted base.
+          if ! git diff --quiet HEAD^1 HEAD -- '.github/workflows/opentofu-*.yml'; then
+            echo "proposed=$ref" >> "$GITHUB_OUTPUT"
+          fi
       # tests/test_stack_guards.py: standard library only, so the runner's own Python is enough.
       - name: Check the stack settings the platform's policy relies on
         run: python3 -m unittest discover -s tests
+
+  platform-upgrade:
+    name: Proposed platform sample
+    needs: stack-guards
+    if: needs.stack-guards.outputs.proposed != ''
+    permissions: {}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: rm-industries/opentofu-platform
+          ref: ${{ needs.stack-guards.outputs.proposed }}
+          persist-credentials: false
+      - run: python3 -m unittest discover -s tests -p test_sample_client.py
 
   secret-scanning:
     name: Secret scanning

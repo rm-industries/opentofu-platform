@@ -48,7 +48,7 @@ def canonical(value):
 
 def fingerprint(filename, state_identity, key, profile=None):
     """The plan's keyed comparison digest. Only the stack's profile can excuse an unknown value."""
-    from reviewed_plan import change_unknowns, has_material_drift
+    from reviewed_plan import change_unknowns, has_material_drift, output_policy
 
     if not key:
         raise PreviewError("The plan comparison key is missing.")
@@ -87,6 +87,8 @@ def fingerprint(filename, state_identity, key, profile=None):
             raise PreviewError("The plan has unknown material values.")
         changes[address] = resource
 
+    if output_policy(plan, "delete") == "blocked":
+        raise PreviewError("The plan has unsupported output actions or unknown output values.")
     outputs = {
         name: change for name, change in plan.get("output_changes", {}).items()
         if change["actions"] != ["no-op"]

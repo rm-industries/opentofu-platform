@@ -156,11 +156,14 @@ jobs:
           version: '2.42.0'
       - name: Plan privately and render the sanitized result
         env:
+          B2_STATE_ENDPOINT: ${{ vars.B2_STATE_ENDPOINT }}
+          B2_STATE_REGION: ${{ vars.B2_STATE_REGION }}
           R2_STATE_ENDPOINT: ${{ vars.R2_STATE_ENDPOINT }}
           R2_STATE_REGION: ${{ vars.R2_STATE_REGION }}
           TF_VAR_cloudflare_account_id: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           ORGANIZATION_BILLING_EMAIL: ${{ vars.ORGANIZATION_BILLING_EMAIL }}
           TF_VAR_cloudflare_zone_id: ${{ vars.CLOUDFLARE_ZONE_ID }}
+          OPENTOFU_CREDENTIALS: ${{ vars.OPENTOFU_CREDENTIAL_SOURCE == 'github-environment' && secrets.OPENTOFU_CREDENTIALS || '' }}
           CREDENTIAL_SOURCE: ${{ vars.OPENTOFU_CREDENTIAL_SOURCE }}
           OP_SERVICE_ACCOUNT_TOKEN: ${{ vars.OPENTOFU_CREDENTIAL_SOURCE == 'onepassword-service-account' && secrets.OP_SERVICE_ACCOUNT_TOKEN || '' }}
           OP_ENVIRONMENT_ID: ${{ vars.OP_ENVIRONMENT_ID }}

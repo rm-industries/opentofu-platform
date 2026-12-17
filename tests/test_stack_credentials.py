@@ -1,3 +1,4 @@
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -17,10 +18,15 @@ for name in R2_STATE_ACCESS_KEY_ID R2_STATE_SECRET_ACCESS_KEY TOFU_STATE_PASSPHR
             GH_TOKEN GITHUB_TOKEN; do
   [[ -z "${!name:-}" ]] || exit 91
 done
+if [[ "$OMIT" == locked ]]; then echo private-error >&2; exec sleep 3; fi
 shift 4
 role=${EXPECTED_ENVIRONMENT#ex-ci-}
 pem() { printf -- "-----BEGIN %s-----%s-----END %s-----" "PRIVATE KEY" "$1" "PRIVATE KEY"; }
 export R2_STATE_ACCESS_KEY_ID=state-key R2_STATE_SECRET_ACCESS_KEY=state-secret TOFU_STATE_PASSPHRASE=fixture-passphrase
+if [[ -n "$B2_STATE_ENDPOINT" && "$CREDENTIAL_PROFILE" == example ]]; then
+  export B2_STATE_ACCESS_KEY_ID=b2-key B2_STATE_SECRET_ACCESS_KEY=b2-secret
+fi
+if [[ "$CREDENTIAL_PROFILE" == example ]]; then export SERVICE_TOKEN="service-$role" PRIVATE_DEPLOY_TOKEN=forbidden TF_CLI_ARGS=forbidden; fi
 export CLOUDFLARE_API_TOKEN="cloudflare-$role" GITHUB_APP_ID="app-$role" GITHUB_APP_INSTALLATION_ID="installation-$role"
 if [[ "$role" == plan ]]; then export GITHUB_APP_PRIVATE_KEY_PEM="$(pem cGxhbg==)"; fi
 if [[ "$role" == deploy ]]; then export GITHUB_APP_PRIVATE_KEY_PEM="$(pem ZGVwbG95)"; fi
@@ -30,7 +36,7 @@ exec "$@"
 
 # The command stands in for OpenTofu and prints only names and non-secret fixture values.
 PROBE = r'''
-for name in OP_SERVICE_ACCOUNT_TOKEN GH_TOKEN GITHUB_TOKEN AWS_SESSION_TOKEN R2_STATE_ACCESS_KEY_ID \
+for name in OPENTOFU_CREDENTIALS B2_STATE_ACCESS_KEY_ID B2_STATE_SECRET_ACCESS_KEY EXAMPLE_TOKEN SERVICE_TOKEN PRIVATE_DEPLOY_TOKEN TF_CLI_ARGS OP_SERVICE_ACCOUNT_TOKEN GH_TOKEN GITHUB_TOKEN AWS_SESSION_TOKEN R2_STATE_ACCESS_KEY_ID \
             R2_STATE_SECRET_ACCESS_KEY TOFU_STATE_PASSPHRASE GITHUB_APP_ID GITHUB_APP_INSTALLATION_ID \
             GITHUB_APP_PRIVATE_KEY_PEM CLOUDFLARE_API_TOKEN TF_VAR_cloudflare_zone_id TF_VAR_cloudflare_account_id \
             TF_VAR_github_app_id TF_VAR_github_app_installation_id TF_VAR_github_app_private_key \
@@ -92,6 +98,75 @@ class StackCredentialsTest(unittest.TestCase):
         result = subprocess.run(["bash", str(WRAPPER), role, "bash", "-c", PROBE],
                                 env=env, capture_output=True, text=True)
         return result, dict(item.split("=", 1) for item in result.stdout.split("\0") if item)
+
+    def mapped(self, destination="EXAMPLE_TOKEN", **overrides):
+        config = Path(self.env["PATH"].split(":")[0], "opentofu-client.json")
+        config.write_text(json.dumps({"credential_profiles": {"example": {
+            "plan_environment": "example-plan", "apply_environment": "example-apply",
+            "variables": {destination: "SERVICE_TOKEN"},
+        }}}))
+        return self.load("example", "read", STACK_ID="example-site", OPENTOFU_CLIENT_CONFIG=str(config),
+                         **overrides)
+
+    def test_builtin_cannot_bypass_invalid_profile_registration(self):
+        config = Path(self.env["PATH"].split(":")[0], "opentofu-client.json")
+        config.write_text(json.dumps({"credential_profiles": {"cloudflare-zone": {}}}))
+        result, seen = self.load("cloudflare-zone", "read", OPENTOFU_CLIENT_CONFIG=str(config))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(seen, {})
+
+    def test_provider_receives_only_mapped_plan_input_and_state(self):
+        result, seen = self.mapped()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(seen, {**STATE, "EXAMPLE_TOKEN": "service-plan"})
+
+    def test_github_environment_supplies_only_mapped_inputs(self):
+        values = {"SERVICE_TOKEN": "service-plan", "R2_STATE_ACCESS_KEY_ID": "state-key",
+                  "R2_STATE_SECRET_ACCESS_KEY": "state-secret", "TOFU_STATE_PASSPHRASE": "fixture-passphrase",
+                  "TF_CLI_ARGS": "forbidden", "PRIVATE_DEPLOY_TOKEN": "forbidden"}
+        result, seen = self.mapped(CREDENTIAL_SOURCE="github-environment",
+                                   OPENTOFU_CREDENTIALS=json.dumps(values))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(seen, {**STATE, "EXAMPLE_TOKEN": "service-plan"})
+
+    def test_locked_service_account_times_out_without_exposing_cli_errors(self):
+        result, seen = self.load("cloudflare-zone", "read", OMIT="locked", OP_LOAD_TIMEOUT="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(seen, {})
+        self.assertIn("timed out", result.stderr)
+        self.assertNotIn("private-error", result.stderr)
+
+    def test_missing_github_values_never_use_op_or_inherited_secrets(self):
+        for secret in (None, "private-invalid", '{"SERVICE_TOKEN":"private-token"}', '["private"]'):
+            result, seen = self.mapped(CREDENTIAL_SOURCE="github-environment", OPENTOFU_CREDENTIALS=secret,
+                                       SERVICE_TOKEN="inherited")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(seen, {})
+            self.assertNotIn("private", result.stderr)
+
+    def test_mapped_provider_with_b2_state(self):
+        endpoint = "https://s3.example.com"
+        result, seen = self.mapped(R2_STATE_ENDPOINT=None, R2_STATE_REGION=None,
+                                   B2_STATE_ENDPOINT=endpoint, B2_STATE_REGION="us-west-004")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(seen, {
+            **STATE, "EXAMPLE_TOKEN": "service-plan", "AWS_ENDPOINT_URL_S3": endpoint,
+            "AWS_REGION": "us-west-004", "AWS_ACCESS_KEY_ID": "b2-key", "AWS_SECRET_ACCESS_KEY": "b2-secret",
+        })
+
+    def test_mapping_rejects_execution_controls_and_invalid_names(self):
+        for name in ("PATH", "BASH_ENV", "TF_CLI_ARGS", "AWS_ACCESS_KEY_ID", "GITHUB_TOKEN",
+                     "LD_PRELOAD", "PYTHONPATH", "BAD-NAME", "TF_VAR_shared_state_passphrase"):
+            with self.subTest(name=name):
+                result, seen = self.mapped(name)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(seen, {})
+                self.assertNotIn("service-plan", result.stderr)
+
+    def test_missing_provider_secret_cannot_fall_back_to_inherited_value(self):
+        result, seen = self.mapped(OMIT="SERVICE_TOKEN", SERVICE_TOKEN="inherited")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(seen, {})
 
     def test_cloudflare_zone_roles_see_only_their_own_token_and_state(self):
         for role, environment in (("read", "plan"), ("write", "deploy")):
@@ -196,6 +271,20 @@ class StackCredentialsTest(unittest.TestCase):
                 if name.startswith("TF_VAR_"):
                     self.assertIn(name, result.stderr)
 
+    def test_b2_rejects_ambiguous_incomplete_or_insecure_settings(self):
+        settings = {"B2_STATE_ENDPOINT": "https://s3.example.com", "B2_STATE_REGION": "us-west-004",
+                    "R2_STATE_ENDPOINT": None, "R2_STATE_REGION": None}
+        for override, reason in (({}, "B2_STATE_ACCESS_KEY_ID"),
+                                 ({"B2_STATE_REGION": None}, "B2_STATE_REGION"),
+                                 ({"B2_STATE_ENDPOINT": None}, "B2_STATE_ENDPOINT"),
+                                 ({"B2_STATE_ENDPOINT": "http://s3.example.com"}, "HTTPS"),
+                                 ({"R2_STATE_ENDPOINT": STATE["AWS_ENDPOINT_URL_S3"]}, "only one")):
+            with self.subTest(override=override):
+                result, seen = self.load("cloudflare-zone", "read", **{**settings, **override})
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(reason, result.stderr)
+                self.assertEqual(seen, {})
+
     def test_state_region_other_than_auto_is_rejected(self):
         for region in ("us-east-1", "AUTO", "auto "):
             with self.subTest(region=region):
@@ -204,7 +293,7 @@ class StackCredentialsTest(unittest.TestCase):
                 self.assertEqual(seen, {})
                 self.assertIn("R2_STATE_REGION", result.stderr)
 
-    def test_only_the_service_account_source_roles_and_profiles_are_accepted(self):
+    def test_rejects_unknown_sources_roles_and_profiles(self):
         for profile, role, source in (
             ("cloudflare-zone", "read", "github"),
             ("cloudflare-zone", "read", None),

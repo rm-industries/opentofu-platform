@@ -16,7 +16,7 @@ from workflow_yaml import load
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github/workflows"
-TRUSTED = ("opentofu-plan.yml", "opentofu-plan-stack.yml", "opentofu-apply.yml",
+TRUSTED = ("opentofu-drift.yml", "opentofu-plan.yml", "opentofu-plan-stack.yml", "opentofu-apply.yml",
            "opentofu-apply-stack.yml", "opentofu-adoption.yml")
 PREVIEW = ("opentofu-preview.yml", "opentofu-preview-pr.yml")
 CREDENTIAL_STEP = "with-stack-credentials.sh"
@@ -90,7 +90,7 @@ class TrustedWorkflowTest(unittest.TestCase):
         environments = {job["environment"] for name in TRUSTED for job in jobs(name).values() if "environment" in job}
         self.assertEqual(environments, {
             "${{ inputs.plan_environment }}", "${{ inputs.apply_environment }}",
-            "${{ needs.select.outputs.plan_environment }}",
+            "${{ needs.select.outputs.plan_environment }}", "${{ matrix.plan_environment }}",
         })
         apply = jobs("opentofu-apply-stack.yml")
         self.assertEqual(apply["apply"]["environment"], "${{ inputs.apply_environment }}")
@@ -113,7 +113,7 @@ class TrustedWorkflowTest(unittest.TestCase):
                 self.assertEqual(step["env"]["OP_SERVICE_ACCOUNT_TOKEN"], TOKEN)
                 self.assertIn("environment", job)
                 checked += 1
-        self.assertEqual(checked, 5)
+        self.assertEqual(checked, 6)
 
     def test_state_writers_share_a_state_concurrency_group_without_cancellation(self):
         groups = {}
@@ -122,6 +122,7 @@ class TrustedWorkflowTest(unittest.TestCase):
                 if "concurrency" in job:
                     groups[(name, job_name)] = (job["concurrency"]["group"], job["concurrency"]["cancel-in-progress"])
         self.assertEqual(groups, {
+            ("opentofu-plan.yml", "apply"): ("${{ matrix.state_group }}", False),
             ("opentofu-plan.yml", "stack"): ("${{ matrix.state_group }}", False),
             ("opentofu-apply.yml", "apply"): ("${{ needs.select.outputs.state_group }}", False),
             ("opentofu-adoption.yml", "adopt"): ("${{ needs.select.outputs.state_group }}", False),
@@ -131,7 +132,7 @@ class TrustedWorkflowTest(unittest.TestCase):
         uploads = [step["with"] for step in jobs("opentofu-plan-stack.yml")["plan"]["steps"]
                    if step.get("uses", "").startswith("actions/upload-artifact@")]
         self.assertEqual([(upload["retention-days"], upload["path"]) for upload in uploads],
-                         [(1, "${{ runner.temp }}/stack-plan")])
+                         [(1, "${{ runner.temp }}/stack-plan"), (1, "${{ runner.temp }}/${{ inputs.stack_id }}.json")])
 
     def test_every_credential_step_passes_the_cloudflare_account_and_zone_ids(self):
         checked = 0
@@ -143,8 +144,8 @@ class TrustedWorkflowTest(unittest.TestCase):
                      "TF_VAR_cloudflare_zone_id": "${{ vars.CLOUDFLARE_ZONE_ID }}"},
                 )
                 checked += 1
-        # Plan, preview, adoption, apply and the post-apply verification.
-        self.assertEqual(checked, 5)
+        # Plan, drift, preview, adoption, apply and the post-apply verification.
+        self.assertEqual(checked, 6)
 
     def test_every_credential_step_passes_the_billing_email_and_names_its_stack(self):
         checked = 0
@@ -155,13 +156,13 @@ class TrustedWorkflowTest(unittest.TestCase):
                 stack_id = {**workflow(name).get("env", {}), **job.get("env", {})}.get("STACK_ID", "")
                 self.assertRegex(stack_id, r"^\$\{\{ .+ \}\}$")
                 checked += 1
-        self.assertEqual(checked, 5)
+        self.assertEqual(checked, 6)
 
     def test_no_legacy_credential_names_remain(self):
         for name in TRUSTED + PREVIEW:
             with self.subTest(workflow=name):
                 self.assertNotRegex((WORKFLOWS / name).read_text(),
-                                    r"B2_|OP_PLAN_|OP_DEPLOY_|OPENTOFU_PLAN_|OPENTOFU_DEPLOY_|capacitybara")
+                                    r"B2_(?!STATE_(?:ENDPOINT|REGION)\b)|OP_PLAN_|OP_DEPLOY_|OPENTOFU_PLAN_|OPENTOFU_DEPLOY_|capacitybara")
 
 
 class PreviewWorkflowTest(unittest.TestCase):
@@ -214,7 +215,7 @@ class PreviewWorkflowTest(unittest.TestCase):
                 with self.subTest(workflow=name, job=job_name):
                     self.assertNotIn("environment", job)
                     text = json.dumps(job)
-                    self.assertNotRegex(text, r"secrets\.|with-stack-credentials|OP_|R2_")
+                    self.assertNotRegex(text, r"secrets\.|with-stack-credentials|OP_|B2_|R2_")
                     # Only the platform job asks for an OIDC token, to resolve the called commit.
                     self.assertEqual("id-token" in text, job_name == "platform")
         self.assertEqual(self.preview["plan"]["environment"], "${{ matrix.plan_environment }}")
@@ -231,7 +232,7 @@ class PreviewWorkflowTest(unittest.TestCase):
         # No checkout or action runs, so no PR file is ever read, and no PR-controlled text reaches the script.
         self.assertTrue(all("uses" not in step for step in notice["steps"]))
         text = json.dumps(notice)
-        self.assertNotRegex(text, r"secrets\.|id-token|OP_|R2_|head\.ref|\.title|\.body|head\.label")
+        self.assertNotRegex(text, r"secrets\.|id-token|OP_|B2_|R2_|head\.ref|\.title|\.body|head\.label")
         for step in notice["steps"]:
             self.assertNotIn("${{", step["run"])
 
@@ -251,7 +252,7 @@ class ValidateWorkflowTest(unittest.TestCase):
         validate = workflow("validate.yml")
         self.assertEqual(validate["on"], {"pull_request": None, "push": {"branches": ["main"], "tags": ["v*"]}})
         self.assertEqual(set(validate["jobs"]),
-                         {"formatting-and-opentofu", "unit-tests", "sample-client", "secret-scanning"})
+                         {"formatting-and-opentofu", "unit-tests", "minimum-opentofu", "sample-client", "secret-scanning"})
         for job_name, job in validate["jobs"].items():
             with self.subTest(job_name):
                 self.assertNotIn("if", job)

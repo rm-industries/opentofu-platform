@@ -13,8 +13,8 @@ import time
 from urllib.parse import quote
 
 from deployment import paginated, sha256
-from plan_policy import PROFILES, rollout_policy
-from stacks import ID, load_profiles, load_stacks, stack_entry
+from plan_policy import profile_settings, rollout_policy
+from stacks import ID, RegistrationError, default_profile, load_profiles, load_stacks, stack_entry, validate_bindings
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 from plan_fingerprint import fingerprint, read_plan
@@ -219,26 +219,49 @@ def entry_label(name):
     return f"`{name}`" if isinstance(name, str) and len(name) <= 64 and re.fullmatch(ID, name) else "Malformed stack ID"
 
 
-def preview_stacks(proposed):
+def preview_stacks(proposed, current=None):
     """Return main's stacks plus valid new stacks from the test merge, and the rejected new entries.
 
     Main's registry and credential profiles are authoritative. The PR can only add IDs that main lacks.
     It can never change or remove an entry main already has.
     """
-    current = load_stacks()
+    if current is None:
+        current = load_stacks()
     planned = dict(current)
-    if proposed is None:
-        return planned, [(f"`{REGISTRY_FILE}`", UNREADABLE_REGISTRY)]
     profiles = load_profiles()
+    default = default_profile(profiles)
+    if proposed is None:
+        if default:
+            raise PreviewError("Restore a readable opentofu-stacks.json object.")
+        return planned, [(f"`{REGISTRY_FILE}`", UNREADABLE_REGISTRY)]
+    if default and current.keys() - proposed.keys():
+        raise PreviewError("Restore existing stack bindings before adding stacks.")
     rejected, candidates = [], {}
     for name, entry in proposed.items():
-        if name in current:
+        if name in current and not default:
             continue
         try:
             # The root directory exists only in the test merge, so preview-stack.sh checks it before planning.
-            candidates[name] = stack_entry(name, entry, profiles, None)
+            stack = stack_entry(name, entry, profiles, None, default)
+            if default and set(entry) - {"root", "state_identity", "credential_profile"}:
+                raise PreviewError(f"{name}: remove unsupported stack settings.")
+            if name in current:
+                if stack != current[name]:
+                    raise PreviewError(f"{name}: restore the registered root, state and credential binding.")
+            elif not default and "variables" in profiles[stack["credential_profile"]]:
+                raise ValueError("New stacks need an approved default for custom credentials.")
+            elif default and stack["credential_profile"] != default:
+                raise PreviewError(f"{name}: omit credential_profile to inherit the approved default.")
+            else:
+                candidates[name] = stack
         except (AttributeError, KeyError, TypeError, ValueError):
+            if default:
+                raise PreviewError(f"{entry_label(name)}: check the ID, root, state_identity and credential_profile.")
             rejected.append((entry_label(name), INVALID_ENTRY))
+    if default:
+        planned.update(candidates)
+        validate_bindings(planned)
+        return planned, rejected
     for name, stack in candidates.items():
         others = [*current.values(), *(other for key, other in candidates.items() if key != name)]
         if any(stack[field] == other[field] for other in others for field in ("root", "state_identity")):
@@ -251,7 +274,13 @@ def preview_stacks(proposed):
 def changed_files(repo, number, pull):
     """Every file the PR adds, changes, removes or renames. Fails closed when GitHub truncates the list."""
     files = paginated(f"repos/{repo}/pulls/{number}/files?per_page=100")
-    if len(files) != pull["changed_files"]:
+    paths = [file.get("filename") for file in files]
+    if (
+        len(files) != pull["changed_files"]
+        or any(not isinstance(path, str) or not path for path in paths)
+        or len(set(paths)) != len(paths)
+        or any(file.get("status") == "renamed" and not file.get("previous_filename") for file in files)
+    ):
         raise PreviewError("GitHub did not list every changed file, so the policy-first rule cannot be checked.")
     return files
 
@@ -263,7 +292,9 @@ def file_sides(file):
         sides.append((file.get("previous_filename") or file["filename"], "base"))
     if file.get("status") != "removed":
         sides.append((file["filename"], "head"))
-    return [(path, side) for path, side in sides if isinstance(path, str)]
+    if any(not isinstance(path, str) for path, _ in sides):
+        raise PreviewError("GitHub returned an unreadable path, so the policy-first rule cannot be checked.")
+    return sides
 
 
 def calls_platform(repo, path, ref):
@@ -283,8 +314,8 @@ def calls_platform(repo, path, ref):
 def policy_first_conflict(repo, files, refs, stacks, proposed):
     """The behaviour inputs and the stack configuration a PR changes, when it changes both.
 
-    Stack configuration is every root main registers, every root the test merge's registry names (accepted,
-    colliding or rejected), and the shared modules.
+    Stack configuration includes the registry, shared modules and roots named by main or the test merge,
+    including rejected entries.
     """
     roots = {stack["root"] for stack in stacks.values()}
     roots.update(
@@ -293,7 +324,7 @@ def policy_first_conflict(repo, files, refs, stacks, proposed):
     )
     prefixes = (*SHARED_CONFIGURATION, *(root.rstrip("/") + "/" for root in roots if root.strip("/")))
     paths = sorted({path for file in files for path, _ in file_sides(file)})
-    configuration = [path for path in paths if path.startswith(prefixes)]
+    configuration = [path for path in paths if path == REGISTRY_FILE or path.startswith(prefixes)]
     if not configuration:
         return None
     behaviour = {path for path in paths if path in BEHAVIOUR_INPUTS}
@@ -400,12 +431,13 @@ def select():
             mark_stale(repo, number, previous, head, base, CONFLICT if pull["mergeable"] is False else STALE_TEST_MERGE)
         return
     proposed = proposed_registry(repo, merge)
-    stacks, rejected = preview_stacks(proposed)
+    stacks = load_stacks()
     conflict = policy_first_conflict(
         repo, changed_files(repo, number, pull), {"base": base, "head": head}, stacks, proposed,
     )
     if conflict:
         block_policy_first(repo, number, previous, head, base, conflict)
+    stacks, rejected = preview_stacks(proposed, stacks)
     if not stacks and not rejected:
         # No stack is registered on main or added by this PR, so there is nothing to preview.
         return
@@ -471,19 +503,20 @@ def stack_preview(filename, checkout):
     profile = stack["credential_profile"]
     policy = rollout_policy(plan, profile)
     summary = render(filename, profile=profile)
-    block_reason = PROFILES[profile].block_reason
+    block_reason = profile_settings(profile).block_reason
     if block_reason and changes and policy == "blocked":
         summary += f"\n{block_reason}\n"
     if output_changes:
         from reviewed_plan import render_output_changes
 
         summary += "\n\n" + render_output_changes(plan)
-    if len(summary.encode()) > LIMIT // 2:
-        raise PreviewError("The sanitized stack preview exceeds the PR comment size limit.")
     try:
         digest = fingerprint(filename, stack["state_identity"], os.environ["TF_VAR_shared_state_passphrase"], profile)
-    except PreviewError:
+    except PreviewError as error:
+        summary += f"\nApply is blocked. {error}\n"
         digest = None
+    if len(summary.encode()) > LIMIT // 2:
+        raise PreviewError("The sanitized stack preview exceeds the PR comment size limit.")
     print(compact({
         "stack_id": stack["id"], "tree": tree,
         "status": "changes" if changes else "no-changes", "fingerprint": digest,
@@ -621,7 +654,7 @@ if __name__ == "__main__":
             "select": select, "targets": targets, "recheck": recheck,
             "verify-merge": verify_merge, "render": stack_preview, "publish": publish,
         }[command](*args)
-    except PreviewError as error:
+    except (PreviewError, RegistrationError) as error:
         sys.exit(str(error))
     except (KeyError, TypeError, ValueError, OSError, subprocess.CalledProcessError):
         sys.exit("OpenTofu preview failed. Inspect the workflow setup or configuration privately.")

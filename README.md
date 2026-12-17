@@ -16,7 +16,7 @@ Client repositories run this code through the platform's reusable workflows, pin
 
 ## Calling the workflows
 
-A client repository calls four workflows. Copy the callers from [`examples/client/.github/workflows`](examples/client/.github/workflows) and keep the plan and preview callers at the paths shown: the reviewed-apply and merge-approval checks look for runs of those caller files.
+The sample client calls four workflows. Scheduled drift reporting is optional. Copy the callers from [`examples/client/.github/workflows`](examples/client/.github/workflows) and keep the plan and preview callers at the paths shown: the reviewed-apply and merge-approval checks look for runs of those caller files.
 
 | Platform workflow | Caller file in the client | Caller triggers |
 | --- | --- | --- |
@@ -24,6 +24,23 @@ A client repository calls four workflows. Copy the callers from [`examples/clien
 | `opentofu-preview.yml` | `.github/workflows/opentofu-preview.yml` (required path) | `pull_request_target` to `main` (`opened`, `reopened`, `synchronize`, `edited`), `push` to `main` |
 | `opentofu-apply.yml` | any | `workflow_dispatch` |
 | `opentofu-adoption.yml` | any | `workflow_dispatch` |
+| `opentofu-drift.yml` | any (optional) | `schedule` on `main` |
+
+Scheduled drift reports are off by default. To opt in, copy the plan caller below to a separate
+workflow. Replace its entire `on` block with the schedule below, call `opentofu-drift.yml` at an
+exact platform revision containing this workflow, and remove `with`, `actions: read` and
+`pull-requests: read`. Keep `contents: read` and `id-token: write` for checkout and platform resolution.
+Use plan-only credentials, including for any caller-supplied 1Password token.
+
+```yaml
+on:
+  schedule:
+    - cron: '17 4 * * *'
+```
+
+Each stack reports **Clean**, **Changed** or **Failed** in the Actions summary. Review sanitized
+differences and open a PR for any remediation. Failed plans fail the run while other stacks continue.
+The workflow never uploads plans, reads approvals or applies changes.
 
 The plan caller:
 
@@ -59,7 +76,11 @@ The plan, apply and preview workflows call `opentofu-plan-stack.yml`, `opentofu-
 
 ### Pinning a tag
 
-Call every workflow at the same release tag, such as `@v0.7.0`, and upgrade all four callers together. A commit SHA works too.
+Call every workflow at the same release tag, such as `@v0.7.0`, and upgrade all four callers together. A full 40-character commit SHA works too. Keep optional module sources on their own exact Git refs (`?ref=v0.7.0` or a full SHA). Review module changes separately from caller changes.
+
+Supported OpenTofu versions are `>=1.13.0, <2.0.0`. Pin one exact version in `.opentofu-version` and every root's `required_version`. Upgrade them together in a separate PR. CI exercises encrypted plans at the lower bound and at the repository pin. The generated sample uses that pin.
+
+Workflow inputs and outputs, configuration schemas, CLI contracts and policy behaviour share one release version. Patch releases fix defects, minor releases add compatible features, and breaking changes require a major release with migration notes. Keep legacy callers and explicit credential profiles supported through adoption. Retire them only in a documented breaking release after migration.
 
 The platform's scripts always come from the commit the workflow was called at. A reusable workflow can't see its own ref, so each one starts with a `platform` job. It reads the `job_workflow_ref` and `job_workflow_sha` claims from the job's OIDC token, and every other job checks out the platform at exactly that repository and commit, into `.opentofu-platform` beside the client checkout. The `platform` job holds only `id-token: write`, runs no client code and never prints the token. This is why every caller grants `id-token: write`.
 
@@ -71,7 +92,9 @@ What to check on the upgrade PR:
 
 - **The PR preview still runs the old tag.** `pull_request_target` runs the caller from `main`, so the preview comment comes from the current tag, not the proposed one. It should show no changes for every stack, because the PR changes no stack. A change there is drift that predates the upgrade: resolve it first.
 - **The diff touches only the callers**, plus whatever the release notes ask for, and every `uses:` names the same tag.
-- **After merging,** the push to `main` runs the plan at the new tag. Check that run: each stack's summary should show no changes, or exactly the changes the release notes announce. The next PR's preview is the first one at the new tag.
+- **Proposed platform sample** runs separately on `pull_request` when callers change. The generated [pin check](examples/client/tests/platform_ref.py) reads the four generated callers. A fresh runner checks out only the proposed public platform ref and runs its synthetic sample with no token permissions, environment, inherited secrets or saved checkout credentials. Never use this result as approval evidence. Existing clients can copy the pin check and corresponding jobs from [validation](examples/client/.github/workflows/validate.yml) before upgrading.
+- **After merging**, require a live zero-change plan for every stack on the new pin. Keep deployment disabled during migration. Preserve roots, state identities, backend keys, encryption and existing profiles. Introduce defaults or new credential bindings in a later policy-only PR, then verify again before enabling deployment.
+- **Recovery** starts by stopping applies. Revert the grouped caller PR and any dependent configuration in reverse order, then obtain fresh previews and zero-change plans. Reverting Git cannot undo state writes. After partial deployment, inspect each stack's verification result and review a fresh recovery plan for outstanding changes. Never replay a saved plan.
 
 Dependabot can open the upgrade PR. Add [`.github/dependabot.yml`](examples/client/.github/dependabot.yml) to the client; it bumps the pinned tag in every caller in one PR when the platform publishes a release:
 
@@ -92,7 +115,7 @@ updates:
 
 ### What this CI proves, and what it doesn't
 
-The **Sample client** check runs the workflows in `tests/workflow_harness.py`, not on GitHub Actions. It proves the published interface, the selection, the preview rendering and the policy, with a fake `op`, `gh` and `tofu` and an OIDC token the harness mints. It doesn't prove GitHub's own behaviour across organizations: that nested `./.github/workflows/...` calls resolve to the platform at the called commit, that a job's environment secrets and variables take precedence over what the caller passes, and that real OIDC tokens carry the `job_workflow_ref` and `job_workflow_sha` the `platform` job expects. The first client to adopt a release proves those, with its first plan and preview runs.
+The **Sample client** check runs the workflows in `tests/workflow_harness.py`, not on GitHub Actions. It proves the published interface, the selection, the preview rendering and the policy, with a fake `op`, `gh` and `tofu` and an OIDC token the harness mints. It doesn't prove GitHub's own behaviour across organizations: that nested `./.github/workflows/...` calls resolve to the platform at the called commit, that a job's environment secrets and variables take precedence over what the caller passes, and that real OIDC tokens carry the `job_workflow_ref` and `job_workflow_sha` the `platform` job expects. Both initial adopters must verify those behaviours privately before tagging.
 
 ### Inputs
 
@@ -113,17 +136,19 @@ The **Sample client** check runs the workflows in `tests/workflow_harness.py`, n
 
 Every workflow declares one optional secret, `OP_SERVICE_ACCOUNT_TOKEN`, the 1Password service-account token. Pass it explicitly as in the example: `secrets: inherit` doesn't cross organizations. The bootstrap stores the token as an environment secret on `tofu-plan` and `tofu-apply`, and a job that uses an environment reads that environment's secret ahead of the one the caller passes, so each job gets its own role's token.
 
-The jobs that hold credentials run in the caller's `tofu-plan` and `tofu-apply` GitHub environments and read these variables from them:
+For direct GitHub credentials, set `OPENTOFU_CREDENTIAL_SOURCE=github-environment` and create an environment secret named `OPENTOFU_CREDENTIALS` separately in each plan and apply environment. Use a JSON object of string values keyed by the same names as the 1Password Environment. Include the backend access key ID and secret access key, `TOFU_STATE_PASSPHRASE`, and the profile’s provider inputs (the source names for custom mappings). For example, a zone on R2 needs `R2_STATE_ACCESS_KEY_ID`, `R2_STATE_SECRET_ACCESS_KEY`, `TOFU_STATE_PASSPHRASE` and `CLOUDFLARE_API_TOKEN`. Keep this secret scoped to the environment. No caller change or 1Password token is needed. Missing values fail without trying another source. Local plans still use 1Password.
+
+With the built-in profiles, jobs that hold credentials run in the caller's `tofu-plan` and `tofu-apply` GitHub environments and read these variables from them:
 
 | Variable | Meaning |
 | --- | --- |
-| `OPENTOFU_CREDENTIAL_SOURCE` | `onepassword-service-account`. Nothing else is accepted. |
-| `OP_ENVIRONMENT_ID` | The role's 1Password Environment. |
+| `OPENTOFU_CREDENTIAL_SOURCE` | `onepassword-service-account` or `github-environment`. |
+| `OP_ENVIRONMENT_ID` | The role's 1Password Environment, only for the 1Password source. |
 | `R2_STATE_ENDPOINT`, `R2_STATE_REGION` | The R2 state bucket's endpoint, and `auto`. |
 | `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_ZONE_ID` | The Cloudflare account and zone. |
 | `ORGANIZATION_BILLING_EMAIL` | The organization's billing email, passed only to the `github-organization` stack. |
 
-The bootstrap sets all of them except the billing email.
+The bootstrap sets all of them except the billing email. For Backblaze B2, replace the two R2 variables in both GitHub environments with `B2_STATE_ENDPOINT` (the HTTPS S3 endpoint) and `B2_STATE_REGION` (for example `us-west-004`). Supply `B2_STATE_ACCESS_KEY_ID` and `B2_STATE_SECRET_ACCESS_KEY` in each role's 1Password Environment. Keep `TOFU_STATE_PASSPHRASE`, the root's S3 bucket, key and enforced encryption, and the registry's `state_identity` aligned with the existing state. Configure only one backend per environment. Changing endpoints does not migrate state.
 
 ### Permissions
 
@@ -147,14 +172,20 @@ Every job runs only from `main`. The preview plans each eligible same-repository
 
 Fork PRs are never previewed or planned, because client repositories are public and a plan reads credentials. When a fork PR is opened, the preview workflow comments to say so, and reopening the PR updates that same comment rather than adding another. That job has no environment and no secrets, holds only `pull-requests: write`, and checks out nothing, so no PR code runs. A maintainer can push the change to a branch in the repository to get a preview.
 
+### Reading a generic preview
+
+For unfamiliar resource types, the PR comment shows changed attributes by path, including list positions such as `nodes[0].size`. An absent attribute differs from an explicit `null` and from a value known only after apply. A sensitivity mark on either side hides both values. Mark secrets sensitive in the configuration because reviewers can see unmarked values. Changed root outputs show their action and name only.
+
+For unfamiliar resources, the renderer also hides exact copies of sensitive scalar values within the same resource change. This covers an unmarked `terraform_data.output` that echoes a sensitive `input` during updates and deletes. Mark transformed values and copies in other resources sensitive separately.
+
 ### Land the policy change first
 
 A PR preview runs the workflows, platform tag and client configuration from `main`, never the PR's. A PR that changes both of these groups would be judged by the policy it replaces, so its preview fails with "land the policy change first" and a comment naming both groups of changed paths:
 
-- **Behaviour inputs:** the OpenTofu caller workflows (any file under `.github/workflows/` whose `main` or PR version calls `rm-industries/opentofu-platform/.github/workflows/`, so including the pinned platform tag) and `opentofu-client.json`. Other workflows, such as a site build, don't count. Credential profiles aren't client files: they reach a client only through the pinned platform tag, so changing them means bumping that tag in a caller workflow.
-- **Stack configuration:** anything under `modules/`, or under the root of any stack that `main` registers or the PR's registry names, including a stack the PR adds, removes, or adds with an entry the preview rejects.
+- **Behaviour inputs:** the OpenTofu caller workflows (any file under `.github/workflows/` whose `main` or PR version calls `rm-industries/opentofu-platform/.github/workflows/`, so including the pinned platform tag) and `opentofu-client.json`. Other workflows, such as a site build, don't count. This includes credential mappings, backend settings and approval rules in the client configuration.
+- **Stack configuration:** `opentofu-stacks.json`, anything under `modules/`, or under the root of any stack that `main` registers or the PR's registry names, including a stack the PR adds, removes, or adds with an entry the preview rejects.
 
-Merge the behaviour change in its own PR, then update the configuration PR. A PR that changes only one group is previewed as usual. A change to `opentofu-stacks.json` alone is neither: new stacks follow the registry's own rules. When GitHub can't list every changed file, or a changed workflow can't be read, the preview fails rather than guess.
+Merge the behaviour change in its own PR, then update the configuration PR. A PR that changes only one group is previewed as usual. A new stack and provider can land together using the approved defaults, even when the provider is unfamiliar. When GitHub can't list every changed file, or a changed workflow can't be read, the preview fails rather than guess.
 
 The preview caller listens for `edited` so that a PR whose base changes is previewed again, for example when GitHub retargets a stacked PR to `main` after its base branch merges. An edit that changes only the title or body starts no plan: the delete and repository-risk opt-ins are reviews and comments, so no gate reads the PR's text. Merge approval holds until a matching preview exists.
 
@@ -167,7 +198,8 @@ OPENTOFU_CLIENT_ROOT=/path/to/client /path/to/opentofu-platform/scripts/local-pl
 ```
 
 - The plan 1Password Environment's ID comes from the second argument or `OP_ENVIRONMENT_ID`.
-- The plan's non-secret variables (`R2_STATE_ENDPOINT`, `TF_VAR_cloudflare_account_id`, `TF_VAR_cloudflare_zone_id` and `ORGANIZATION_BILLING_EMAIL`) come from your shell when exported. Any you don't export are read with `gh` from the client repository's `tofu-plan` GitHub environment (its `R2_STATE_ENDPOINT`, `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_ZONE_ID` and `ORGANIZATION_BILLING_EMAIL` variables). The repository is `OPENTOFU_CLIENT_REPOSITORY` (`owner/name`) or the one `gh repo view` finds in the checkout. If `gh` can't read them, the command stops and says which to export. `R2_STATE_REGION` defaults to `auto`.
+- The plan's non-secret variables (`R2_STATE_ENDPOINT` or `B2_STATE_ENDPOINT` and `B2_STATE_REGION`, `TF_VAR_cloudflare_account_id`, `TF_VAR_cloudflare_zone_id` and `ORGANIZATION_BILLING_EMAIL`) come from your shell when exported. Missing variables required by the stack are read with `gh` from its profile’s `plan_environment` (`tofu-plan` for built-ins) (its backend variables, `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_ZONE_ID` and `ORGANIZATION_BILLING_EMAIL` variables). The repository is `OPENTOFU_CLIENT_REPOSITORY` (`owner/name`) or the one `gh repo view` finds in the checkout. If `gh` can't read them, the command stops and says which to export. `R2_STATE_REGION` defaults to `auto`.
+- For custom profiles, store the mapped source credentials and state secrets in the selected plan 1Password Environment. Local planning uses the same mapping as CI and ignores inherited source credentials. GitHub environment secrets cannot be downloaded with `gh`.
 - Credentials load as in CI: `op run --environment` starts the platform's credential loader, which runs the private plan and the sanitized rendering. The saved plan, its JSON and the OpenTofu log stay in a private temporary directory that is removed on exit. A failed step names the step, never its output.
 - The Environment's values can't change what runs: the stack, its root and credential profile travel as arguments, and the inner stages run in a bash that ignores `BASH_ENV` and `SHELLOPTS`, with tracing off. The inner stages refuse to run unless the command itself started them.
 - If 1Password doesn't load the Environment within `LOCAL_PLAN_OP_TIMEOUT` seconds (default 45), the command stops with "1Password is locked or not signed in". Unlock the app or run `op signin`, check the Environment ID, and try again. A stopped `op` and everything under it gets SIGTERM, then SIGKILL after `LOCAL_PLAN_KILL_GRACE` seconds (default 5). Interrupting the command does the same and exits 130 (Ctrl-C) or 143 (SIGTERM).
@@ -226,6 +258,112 @@ A client repository describes itself in `opentofu-client.json`, beside its stack
 | `website.staging` | `website-hosting` | Optional: a non-production website behind zone-level Cloudflare Access (below). `pages_project` is a second Pages project, other than `website.pages_project`. `environment` is the repository's GitHub environment for it, other than `production`. `host` is one DNS label other than `www`, such as `dev`: the site is `<host>.<zone>`. All three are required. |
 
 Every field is optional. When a field is missing, or the file is, no profile owns the resources that field names, so their plans are blocked. A field of the wrong type is an error. The `github-repositories` profile doesn't read the file. Its values come from the [client manifest](#client-manifest), which stays in the operator's private repository.
+
+### Enabling reviewed deployment
+
+Deployment defaults to `plan-only`, including for existing callers. To enable deployment,
+land a separate policy PR adding this field to `opentofu-client.json`.
+
+```json
+{
+  "deployment": {
+    "default": "automatic",
+    "stacks": {"example-zone": "manual", "example-website": "plan-only"}
+  }
+}
+```
+
+`manual` permits reviewed dispatch only. `automatic` also permits apply on a main push.
+Stack overrides must name registered stacks and may only restrict the default. Existing profile safeguards still apply.
+Both routes require a successful preview before an eligible approval or authorized
+self-merge. High-impact changes also require the preview-specific opt-in. Dispatch
+checks the current main commit against the merged PR and requires a fresh saved plan.
+If resources, outputs, state identity or OpenTofu version differ, obtain a fresh PR
+preview and review. Informational drift appears in the summary without blocking apply.
+
+On a main push, every registered stack must match its reviewed preview before any
+automatic apply starts. A clean plan skips apply only if its preview was also clean.
+If a reviewed change disappears, the gate holds all stacks. Independent states can then
+deploy concurrently. Jobs for the same state queue until read-only verification finishes.
+
+If deployment partially succeeds, check each stack’s apply result and fresh plan in
+the run summary. Leave verified stacks alone. If verification could not run, dispatch
+a fresh plan for that stack. Review remaining changes in a new PR before deploying
+again. The workflow never retries an apply or rolls back another stack automatically.
+
+### Registering stacks with defaults
+
+In a separate policy PR, add `"stack_defaults": {"credential_profile": "cloudflare-zone"}` to
+`opentofu-client.json`, choosing an existing profile. Then add a member like this to
+`opentofu-stacks.json` alongside the new root's infrastructure in one PR.
+
+```json
+{
+  "example-dns": {"root": "stacks/example-dns", "state_identity": "example-dns"}
+}
+```
+
+Preview uses the base branch's default. Each root and state identity must be unique. Preview rejects
+removing or rebinding existing stacks and choosing a different profile for a new stack. Existing explicit
+profiles keep their environments. Changing the default affects every implicit registration after merge.
+To preserve bindings, first pin those entries to their current profile in a separate PR. Without
+`stack_defaults`, the existing explicit-profile registry rules continue to apply.
+
+### Provider credentials
+
+Add profiles to the trusted `opentofu-client.json` in a policy PR. For example, these fields
+let a new stack inherit a read-only token for preview and a different token for deployment.
+
+```json
+{
+  "stack_defaults": {"credential_profile": "example"},
+  "credential_profiles": {
+    "example": {
+      "plan_environment": "example-plan",
+      "apply_environment": "example-deploy",
+      "variables": {"EXAMPLE_TOKEN": "SERVICE_TOKEN"}
+    }
+  }
+}
+```
+
+Configure each GitHub environment with its own scoped 1Password Environment. Store the
+read-only and deployment values under the same source name (`SERVICE_TOKEN`) in their
+respective stores. Keep deployment secrets out of every plan store. Profiles may share
+environments within a role. Plan and apply environment names must be disjoint across all
+profiles. Built-in names are reserved. A proposed new stack can use a custom profile only
+through the trusted default.
+
+Optional policy presets in `opentofu-client.json` add restrictions to any number of
+profiles. Land policy edits separately from stack changes. For example, add these keys
+alongside `credential_profiles` to restrict tokens and elevate visibility changes.
+
+```json
+{
+  "policy_presets": {
+    "restricted": {
+      "scope": {"example_token": {"account_id": ["example"]}},
+      "permissions": {"example_token": {"permissions": ["read", "list"]}},
+      "elevated": {"example_repository": ["visibility"]}
+    }
+  },
+  "profile_policies": {"example": "restricted"}
+}
+```
+
+Rules match exact resource types and top-level attributes. On every existing and planned
+side, each scope string must be listed and each permissions array must be a subset of
+the listed strings. Missing or invalid ownership values and unknown restricted fields
+block apply even with approval. Changes to elevated fields require the matching
+`/opentofu-allow-repository-risk` confirmation on a reviewed merge. Unlisted types keep
+their usual policy. Presets cannot reuse profile names, remove built-in restrictions or
+downgrade deletes and replacements.
+
+Each mapping key is a destination and its value names a required source. Use uppercase
+credential names ending in `_TOKEN`, `_KEY`, `_SECRET`, `_PASSWORD`, `_ID`, `_PEM` or
+`_PASSPHRASE`, outside reserved control and state namespaces. Destinations can also be
+`TF_VAR_<identifier>` except the state passphrase. Credential mappings supply inputs only.
+Custom profiles use generic change summaries and require explicit opt-in for deletes and replacements.
 
 ### Non-production website
 
@@ -369,6 +507,12 @@ bash tests/check-private-tofu-plan.sh   # OpenTofu from .opentofu-version, and j
 
 This repository is public. Client repositories consume it, and nothing flows back, so fixtures use only `example.com`, `example-org` and `example-site`. CI fails on a real email address, and gitleaks scans every pull request. When code comes over from a client repository, run `tests/test_no_client_data.py` locally with `CLIENT_DATA_DENYLIST` set to that client's names and IDs.
 
-Pull requests must pass the **Formatting and OpenTofu**, **Unit tests**, **Sample client** and **Secret scanning** checks. The same checks run on every push to `main` and on every `v*` tag, so each release tag a client pins was validated as tagged.
+Pull requests must pass the **Formatting and OpenTofu**, **Unit tests**, **Minimum OpenTofu**, **Sample client** and **Secret scanning** checks. The same checks run on every push to `main` and on every `v*` tag, so each release tag a client pins was validated as tagged.
 
 A release PR bumps the tag in the example callers, the README's caller snippet and `Harness.DEFAULT_TAG` to the tag it will get, and the tag goes on that PR's merge commit. The **Sample client** check fails if they disagree.
+
+### Release checklist
+
+1. Require green PR validation, then record the exact merged candidate SHA and its passing `main` validation run. Check generated sample parity, legacy profiles, the unfamiliar provider with an R2 policy preset and isolated B2 plan and deploy environments. Confirm the encrypted update, delete and zero-change checks at 1.13.0 and the current pin.
+2. Before tagging, both initial adopters must separately test that SHA with their existing configuration and proposed migration. Keep the authoritative preview on the trusted base. In each private validation environment verify caller resolution, credential isolation, live zero-change plans and revert. Record the SHA, run links and outcomes privately. Missing evidence blocks release. A changed SHA requires fresh evidence.
+3. Tag only the validated commit. Verify the tag resolves to that SHA and repeat validation on the tag, including both private checks, before recommending adoption. If a check fails, stop rollout, keep consumers on their previous pins and validate a new candidate. Never move a published tag.
