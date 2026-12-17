@@ -252,7 +252,7 @@ class ValidateWorkflowTest(unittest.TestCase):
         validate = workflow("validate.yml")
         self.assertEqual(validate["on"], {"pull_request": None, "push": {"branches": ["main"], "tags": ["v*"]}})
         self.assertEqual(set(validate["jobs"]),
-                         {"formatting-and-opentofu", "unit-tests", "sample-client", "secret-scanning"})
+                         {"formatting-and-opentofu", "unit-tests", "minimum-opentofu", "sample-client", "secret-scanning"})
         for job_name, job in validate["jobs"].items():
             with self.subTest(job_name):
                 self.assertNotIn("if", job)

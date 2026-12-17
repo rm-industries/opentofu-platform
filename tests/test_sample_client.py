@@ -463,6 +463,9 @@ class SampleClientPreviewTest(SampleClientPullRequest):
 
 
 class SampleClientRegistrationTest(SampleClientPullRequest):
+    plan_environment = "tofu-plan"
+    apply_environment = "tofu-apply"
+
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
@@ -471,8 +474,10 @@ class SampleClientRegistrationTest(SampleClientPullRequest):
         settings = json.loads(config.read_text())
         settings["deployment"] = {"default": "manual"}
         settings["stack_defaults"] = {"credential_profile": "widgets"}
+        settings["policy_presets"] = {"small": {"scope": {"example_widget": {"size": ["small"]}}}}
+        settings["profile_policies"] = {"widgets": "small"}
         settings["credential_profiles"] = {"widgets": {
-            "plan_environment": "tofu-plan", "apply_environment": "tofu-apply",
+            "plan_environment": self.plan_environment, "apply_environment": self.apply_environment,
             "variables": {"EXAMPLE_TOKEN": "CLOUDFLARE_API_TOKEN"},
         }}
         config.write_text(json.dumps(settings))
@@ -501,7 +506,9 @@ class SampleClientRegistrationTest(SampleClientPullRequest):
         body = unescape(harness.log("gh")[0][4])
         self.assertIn("#### widgets · changes", body)
         self.assertIn('**Create** <code>"example_widget.main"</code>', body)
-        self.assertEqual({entry["environment"] for entry in harness.log("op")}, {"fixture-plan-environment"})
+        self.assertEqual({entry["environment"] for entry in harness.log("op")},
+                         {"fixture-plan-environment", harness.environments[self.plan_environment]["vars"]["OP_ENVIRONMENT_ID"]})
+        self.assertNotIn(self.apply_environment, {job[2] for job in harness.jobs})
 
         self.apply_reviewed_widget(harness, body=harness.log("gh")[0][4].split("=", 1)[1])
 
@@ -575,7 +582,30 @@ class SampleClientRegistrationTest(SampleClientPullRequest):
         main.call(CALLERS / "opentofu-apply.yml", "apply", inputs=inputs)
         self.assertEqual([row["command"] for row in main.log("tofu") if row["command"] in ("plan", "apply")],
                          ["plan", "apply", "plan"])
+        for name in (self.plan_environment, self.apply_environment):
+            role = main.environments[name]
+            self.assertIn({"environment": role["vars"]["OP_ENVIRONMENT_ID"],
+                           "token": role["secrets"]["OP_SERVICE_ACCOUNT_TOKEN"]}, main.log("op"))
+        endpoint = main.environments[self.plan_environment]["vars"]
+        self.assertEqual({row["state_endpoint"] for row in main.log("tofu") if row["command"] == "plan"},
+                         {endpoint.get("B2_STATE_ENDPOINT", endpoint.get("R2_STATE_ENDPOINT"))})
         self.assertIn("The fresh plan requires no apply.", (main.root / "summary.md").read_text())
+
+
+class IsolatedB2RegistrationTest(SampleClientRegistrationTest):
+    plan_environment = "widgets-plan"
+    apply_environment = "widgets-apply"
+
+    def harness(self, *args, **kwargs):
+        harness = super().harness(*args, **kwargs)
+        harness.environments = dict(ENVIRONMENTS)
+        for name in (self.plan_environment, self.apply_environment):
+            harness.environments[name] = {
+                "vars": {"B2_STATE_ENDPOINT": "https://s3.example.com", "B2_STATE_REGION": "us-west-004",
+                         "OP_ENVIRONMENT_ID": name, "OPENTOFU_CREDENTIAL_SOURCE": "onepassword-service-account"},
+                "secrets": {"OP_SERVICE_ACCOUNT_TOKEN": "fixture-" + name},
+            }
+        return harness
 
 
 class SampleClientPolicyFirstTest(SampleClientPullRequest):

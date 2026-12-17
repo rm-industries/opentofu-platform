@@ -76,7 +76,11 @@ The plan, apply and preview workflows call `opentofu-plan-stack.yml`, `opentofu-
 
 ### Pinning a tag
 
-Call every workflow at the same release tag, such as `@v0.7.0`, and upgrade all four callers together. A commit SHA works too.
+Call every workflow at the same release tag, such as `@v0.7.0`, and upgrade all four callers together. A full 40-character commit SHA works too. Keep optional module sources on their own exact Git refs (`?ref=v0.7.0` or a full SHA). Review module changes separately from caller changes.
+
+Supported OpenTofu versions are `>=1.13.0, <2.0.0`. Pin one exact version in `.opentofu-version` and every root's `required_version`. Upgrade them together in a separate PR. CI exercises encrypted plans at the lower bound and at the repository pin. The generated sample uses that pin.
+
+Workflow inputs and outputs, configuration schemas, CLI contracts and policy behaviour share one release version. Patch releases fix defects, minor releases add compatible features, and breaking changes require a major release with migration notes. Keep legacy callers and explicit credential profiles supported through adoption. Retire them only in a documented breaking release after migration.
 
 The platform's scripts always come from the commit the workflow was called at. A reusable workflow can't see its own ref, so each one starts with a `platform` job. It reads the `job_workflow_ref` and `job_workflow_sha` claims from the job's OIDC token, and every other job checks out the platform at exactly that repository and commit, into `.opentofu-platform` beside the client checkout. The `platform` job holds only `id-token: write`, runs no client code and never prints the token. This is why every caller grants `id-token: write`.
 
@@ -88,7 +92,9 @@ What to check on the upgrade PR:
 
 - **The PR preview still runs the old tag.** `pull_request_target` runs the caller from `main`, so the preview comment comes from the current tag, not the proposed one. It should show no changes for every stack, because the PR changes no stack. A change there is drift that predates the upgrade: resolve it first.
 - **The diff touches only the callers**, plus whatever the release notes ask for, and every `uses:` names the same tag.
-- **After merging,** the push to `main` runs the plan at the new tag. Check that run: each stack's summary should show no changes, or exactly the changes the release notes announce. The next PR's preview is the first one at the new tag.
+- **Proposed platform sample** runs separately on `pull_request` when callers change. The generated [pin check](examples/client/tests/platform_ref.py) reads the four generated callers. A fresh runner checks out only the proposed public platform ref and runs its synthetic sample with no token permissions, environment, inherited secrets or saved checkout credentials. Never use this result as approval evidence. Existing clients can copy the pin check and corresponding jobs from [validation](examples/client/.github/workflows/validate.yml) before upgrading.
+- **After merging**, require a live zero-change plan for every stack on the new pin. Keep deployment disabled during migration. Preserve roots, state identities, backend keys, encryption and existing profiles. Introduce defaults or new credential bindings in a later policy-only PR, then verify again before enabling deployment.
+- **Recovery** starts by stopping applies. Revert the grouped caller PR and any dependent configuration in reverse order, then obtain fresh previews and zero-change plans. Reverting Git cannot undo state writes. After partial deployment, inspect each stack's verification result and review a fresh recovery plan for outstanding changes. Never replay a saved plan.
 
 Dependabot can open the upgrade PR. Add [`.github/dependabot.yml`](examples/client/.github/dependabot.yml) to the client; it bumps the pinned tag in every caller in one PR when the platform publishes a release:
 
@@ -109,7 +115,7 @@ updates:
 
 ### What this CI proves, and what it doesn't
 
-The **Sample client** check runs the workflows in `tests/workflow_harness.py`, not on GitHub Actions. It proves the published interface, the selection, the preview rendering and the policy, with a fake `op`, `gh` and `tofu` and an OIDC token the harness mints. It doesn't prove GitHub's own behaviour across organizations: that nested `./.github/workflows/...` calls resolve to the platform at the called commit, that a job's environment secrets and variables take precedence over what the caller passes, and that real OIDC tokens carry the `job_workflow_ref` and `job_workflow_sha` the `platform` job expects. The first client to adopt a release proves those, with its first plan and preview runs.
+The **Sample client** check runs the workflows in `tests/workflow_harness.py`, not on GitHub Actions. It proves the published interface, the selection, the preview rendering and the policy, with a fake `op`, `gh` and `tofu` and an OIDC token the harness mints. It doesn't prove GitHub's own behaviour across organizations: that nested `./.github/workflows/...` calls resolve to the platform at the called commit, that a job's environment secrets and variables take precedence over what the caller passes, and that real OIDC tokens carry the `job_workflow_ref` and `job_workflow_sha` the `platform` job expects. Both initial adopters must verify those behaviours privately before tagging.
 
 ### Inputs
 
@@ -169,6 +175,8 @@ Fork PRs are never previewed or planned, because client repositories are public 
 ### Reading a generic preview
 
 For unfamiliar resource types, the PR comment shows changed attributes by path, including list positions such as `nodes[0].size`. An absent attribute differs from an explicit `null` and from a value known only after apply. A sensitivity mark on either side hides both values. Mark secrets sensitive in the configuration because reviewers can see unmarked values. Changed root outputs show their action and name only.
+
+Check for unmarked copies before enabling previews. For example, OpenTofu 1.13.0 and 1.13.11 can copy a sensitive `terraform_data.input` into an unmarked resource attribute `output`. An update can expose the previous value in the summary. Keep secrets out of resources that echo them this way.
 
 ### Land the policy change first
 
@@ -498,6 +506,12 @@ bash tests/check-private-tofu-plan.sh   # OpenTofu from .opentofu-version, and j
 
 This repository is public. Client repositories consume it, and nothing flows back, so fixtures use only `example.com`, `example-org` and `example-site`. CI fails on a real email address, and gitleaks scans every pull request. When code comes over from a client repository, run `tests/test_no_client_data.py` locally with `CLIENT_DATA_DENYLIST` set to that client's names and IDs.
 
-Pull requests must pass the **Formatting and OpenTofu**, **Unit tests**, **Sample client** and **Secret scanning** checks. The same checks run on every push to `main` and on every `v*` tag, so each release tag a client pins was validated as tagged.
+Pull requests must pass the **Formatting and OpenTofu**, **Unit tests**, **Minimum OpenTofu**, **Sample client** and **Secret scanning** checks. The same checks run on every push to `main` and on every `v*` tag, so each release tag a client pins was validated as tagged.
 
 A release PR bumps the tag in the example callers, the README's caller snippet and `Harness.DEFAULT_TAG` to the tag it will get, and the tag goes on that PR's merge commit. The **Sample client** check fails if they disagree.
+
+### Release checklist
+
+1. Require green PR validation, then record the exact merged candidate SHA and its passing `main` validation run. Check generated sample parity, legacy profiles, the unfamiliar provider with an R2 policy preset and isolated B2 plan and deploy environments. Confirm the encrypted update, delete and zero-change checks at 1.13.0 and the current pin.
+2. Before tagging, both initial adopters must separately test that SHA with their existing configuration and proposed migration. Keep the authoritative preview on the trusted base. In each private validation environment verify caller resolution, credential isolation, live zero-change plans and revert. Record the SHA, run links and outcomes privately. Missing evidence blocks release. A changed SHA requires fresh evidence.
+3. Tag only the validated commit. Verify the tag resolves to that SHA and repeat validation on the tag, including both private checks, before recommending adoption. If a check fails, stop rollout, keep consumers on their previous pins and validate a new candidate. Never move a published tag.
