@@ -38,7 +38,7 @@ class MergeApprovalTest(unittest.TestCase):
                 env={**os.environ, "GITHUB_OUTPUT": str(output)},
                 capture_output=True, text=True, check=True,
             )
-            self.assertIn("held for manual approval", result.stdout)
+            self.assertIn("held", result.stdout)
             self.assertEqual(output.read_text(), "authorized=false\n")
 
     def test_standard_merge_uses_real_parent_even_when_pull_base_is_old(self):
@@ -91,7 +91,7 @@ class MergeApprovalTest(unittest.TestCase):
             "actions/workflows/opentofu-preview.yml": {"id": 5, "path": approval.PREVIEW_WORKFLOW},
             "actions/runs/41": {
                 "id": 41, "workflow_id": 5, "path": approval.PREVIEW_WORKFLOW, "event": "push",
-                "status": "completed", "head_sha": base, "head_branch": "main", "run_attempt": 2,
+                "status": "completed", "conclusion": "success", "head_sha": base, "head_branch": "main", "run_attempt": 2,
                 "repository": {"id": 19}, "head_repository": {"id": 19}, "run_started_at": stamp,
                 "updated_at": published,
             },
@@ -117,6 +117,9 @@ class MergeApprovalTest(unittest.TestCase):
             pull = {"number": 79, "head": {"ref": "feature"}}
             self.assertEqual(approval.reviewed_preview("test/repo", pull, base, head, tree, stack, digest, now),
                              (datetime.fromisoformat(published), item["preview_id"]))
+            for fields in ({"conclusion": "failure"}, {"run_attempt": 3}):
+                with patch.dict(run, fields), self.assertRaises(approval.Hold):
+                    approval.reviewed_preview("test/repo", pull, base, head, tree, stack, digest, now)
             run["head_branch"] = "unrelated"
             with self.assertRaises(approval.Hold):
                 approval.reviewed_preview("test/repo", pull, base, head, tree, stack, digest, now)
@@ -184,6 +187,8 @@ class MergeApprovalTest(unittest.TestCase):
 
         self.assertIn("review", check(reviews=[review]))
         self.assertIn("author comment", check(comments=[comment]))
+        with patch.dict(pull, merged_by=reviewer), self.assertRaises(approval.Hold):
+            check(comments=[comment])
         for supplied in (
             {},
             {"reviews": [{**review, "body": "Approved"}]},
@@ -238,7 +243,7 @@ class NewStackAutoApplyTest(PreviewHarness):
             "actions/workflows/opentofu-preview.yml": {"id": 5, "path": approval.PREVIEW_WORKFLOW},
             "actions/runs/25": {
                 "id": 25, "workflow_id": 5, "path": approval.PREVIEW_WORKFLOW, "event": "pull_request_target",
-                "status": "completed", "head_sha": HEAD, "head_branch": "ticket/9", "pull_requests": [],
+                "status": "completed", "conclusion": "success", "head_sha": HEAD, "head_branch": "ticket/9", "pull_requests": [],
                 "run_attempt": 1, "repository": {"id": 321}, "head_repository": {"id": 321},
                 "run_started_at": started.isoformat(), "updated_at": posted.isoformat(),
             },
@@ -313,7 +318,7 @@ class PagesOffApprovalTest(PreviewHarness):
             "actions/workflows/opentofu-preview.yml": {"id": 5, "path": approval.PREVIEW_WORKFLOW},
             "actions/runs/25": {
                 "id": 25, "workflow_id": 5, "path": approval.PREVIEW_WORKFLOW, "event": "pull_request_target",
-                "status": "completed", "head_sha": HEAD, "head_branch": "ticket/20", "pull_requests": [],
+                "status": "completed", "conclusion": "success", "head_sha": HEAD, "head_branch": "ticket/20", "pull_requests": [],
                 "run_attempt": 1, "repository": {"id": 321}, "head_repository": {"id": 321},
                 "run_started_at": started.isoformat(), "updated_at": posted.isoformat(),
             },

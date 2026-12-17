@@ -33,6 +33,9 @@ class FingerprintTests(unittest.TestCase):
             original = fingerprint(path, "example", "test-key")
             self.assertRegex(original, r"^[a-f0-9]{64}$")
             self.assertNotEqual(original, fingerprint(path, "other", "test-key"))
+            self.assertNotEqual(original, fingerprint(path, "example", "other-key"))
+            path.write_text(json.dumps({**plan, "terraform_version": "1.13.12"}))
+            self.assertNotEqual(original, fingerprint(path, "example", "test-key"))
             plan["resource_changes"][0]["change"]["after"]["content"] = "different-private"
             path.write_text(json.dumps(plan))
             self.assertNotEqual(original, fingerprint(path, "example", "test-key"))

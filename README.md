@@ -233,6 +233,28 @@ A client repository describes itself in `opentofu-client.json`, beside its stack
 
 Every field is optional. When a field is missing, or the file is, no profile owns the resources that field names, so their plans are blocked. A field of the wrong type is an error. The `github-repositories` profile doesn't read the file. Its values come from the [client manifest](#client-manifest), which stays in the operator's private repository.
 
+### Enabling reviewed deployment
+
+Deployment defaults to `plan-only`, including for existing callers. To enable deployment,
+land a separate policy PR adding this field to `opentofu-client.json`.
+
+```json
+{
+  "deployment": {
+    "default": "automatic",
+    "stacks": {"example-zone": "manual", "example-website": "plan-only"}
+  }
+}
+```
+
+`manual` permits reviewed dispatch only. `automatic` also permits apply on a main push.
+Stack overrides may only restrict the default. Existing profile safeguards still apply.
+Both routes require a successful preview before an eligible approval or authorized
+self-merge. High-impact changes also require the preview-specific opt-in. Dispatch
+checks the current main commit against the merged PR and requires a fresh saved plan.
+If resources, outputs, state identity or OpenTofu version differ, obtain a fresh PR
+preview and review. Informational drift appears in the summary without blocking apply.
+
 ### Registering stacks with defaults
 
 In a separate policy PR, add `"stack_defaults": {"credential_profile": "cloudflare-zone"}` to

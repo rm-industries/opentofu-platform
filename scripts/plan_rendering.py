@@ -492,6 +492,13 @@ def render(filename, purpose="preview", profile="cloudflare-zone"):
 
     if not rendered:
         lines.extend(["", settings.no_changes])
+    if plan.get("resource_drift"):
+        from plan_fingerprint import read_plan
+        from reviewed_plan import has_material_drift
+
+        material = has_material_drift(read_plan(filename))
+        lines.append("Material drift requires renewed review." if material else "Informational drift")
+        lines.extend(f"- {code(resource['address'])}" for resource in plan["resource_drift"])
     return "\n".join(lines).lstrip("\n") + "\n"
 
 

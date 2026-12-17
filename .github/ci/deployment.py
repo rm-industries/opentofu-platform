@@ -230,6 +230,28 @@ def fetch(destination, now=None):
     Path(destination, "receipt.json").write_text(json.dumps(receipt) + "\n")
 
 
+def check_mode():
+    from stacks import client_config_path
+
+    try:
+        config = json.loads(client_config_path().read_text())
+    except FileNotFoundError:
+        config = {}
+    settings = config.get("deployment", {}) if isinstance(config, dict) else None
+    modes = ("plan-only", "manual", "automatic")
+    if not isinstance(settings, dict) or set(settings) - {"default", "stacks"}:
+        raise DeploymentError("Invalid deployment settings.")
+    default = settings.get("default", "plan-only")
+    overrides = settings.get("stacks", {})
+    if default not in modes or not isinstance(overrides, dict) or any(
+        mode not in modes or modes.index(mode) > modes.index(default) for mode in overrides.values()
+    ):
+        raise DeploymentError("Stack deployment modes may only restrict the repository default.")
+    mode = overrides.get(os.environ["STACK_ID"], default)
+    if mode == "plan-only" or mode == "manual" and os.environ["GITHUB_EVENT_NAME"] == "push":
+        raise DeploymentError(f"Deployment mode is {mode}. Check the client deployment settings.")
+
+
 def ready(directory):
     artifact, _, _ = validate_artifact(datetime.now(timezone.utc))
     receipt = json.loads(Path(directory, "receipt.json").read_text())
@@ -242,13 +264,13 @@ def ready(directory):
     if not all(fresh(timestamp, now) for timestamp in receipt["timestamps"]):
         raise DeploymentError("The OpenTofu plan expired before apply. Generate and review a fresh plan.")
     check_policy(receipt["policy"])
-    if os.environ["GITHUB_EVENT_NAME"] == "push":
-        from merge_approval import Hold, PreviewError, verify_approval
+    check_mode()
+    from merge_approval import Hold, PreviewError, verify_approval
 
-        try:
-            verify_approval(receipt["fingerprint"], receipt["policy"])
-        except (Hold, PreviewError) as error:
-            raise DeploymentError(str(error)) from error
+    try:
+        verify_approval(receipt["fingerprint"], receipt["policy"])
+    except (Hold, PreviewError) as error:
+        raise DeploymentError(str(error)) from error
     current_main()
 
 

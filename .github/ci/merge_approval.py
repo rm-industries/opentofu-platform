@@ -11,7 +11,7 @@ import subprocess
 import sys
 import zipfile
 
-from deployment import download, paginated, sha256
+from deployment import DeploymentError, check_mode, download, paginated, sha256
 from preview import (
     DIGEST, SHA, PreviewError, api, delete_opt_in, eligible, event, existing_comment, output, parse_evidence,
     preview_header, preview_section, repository_risk_opt_in, retained, stack_preview_id, timestamp,
@@ -23,17 +23,15 @@ PREVIEW_WORKFLOW = ".github/workflows/opentofu-preview.yml"
 
 
 class Hold(Exception):
-    """The stack needs manual approval of the saved plan."""
+    """The stack lacks verified review evidence."""
 
 
 def merged_pull(repo, after):
-    push = event()
-    before = push["before"]
-    if (
-        push["ref"] != "refs/heads/main" or push["after"] != after or push.get("forced")
-        or not re.fullmatch(SHA, before) or before == "0" * 40
-    ):
-        raise Hold("The main push does not identify a normal merge transition.")
+    dispatch = os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
+    if not dispatch:
+        push = event()
+        if push["ref"] != "refs/heads/main" or push["after"] != after or push.get("forced"):
+            raise Hold("The main push does not identify a normal merge transition.")
     candidates = []
     repo_id = int(os.environ["GITHUB_REPOSITORY_ID"])
     for item in paginated(f"{repo}/commits/{after}/pulls?per_page=100"):
@@ -49,9 +47,14 @@ def merged_pull(repo, after):
     head = pull["head"]["sha"]
     commit = api(f"{repo}/git/commits/{after}")
     parents = [parent["sha"] for parent in commit["parents"]]
+    # Dispatch has no push payload. The preview must still prove the first parent and exact tree.
+    if not parents:
+        raise Hold("The selected commit has no merge base.")
+    before = parents[0] if dispatch else push["before"]
     tree = commit["tree"]["sha"]
     if (
         (pull["head"]["repo"] or {}).get("id") != repo_id
+        or not re.fullmatch(SHA, before) or before == "0" * 40
         or not re.fullmatch(SHA, head) or not re.fullmatch(SHA, tree)
         or parents not in ([before, head], [before])
     ):
@@ -94,9 +97,9 @@ def reviewed_preview(repo, pull, base, head, tree, stack, digest, now, delete=Fa
         not on_main or workflow["path"] != PREVIEW_WORKFLOW or run["path"] != PREVIEW_WORKFLOW
         or run["id"] != run_id or run["workflow_id"] != workflow["id"] or run["run_attempt"] != attempt
         or run["repository"]["id"] != repo_id or run["head_repository"]["id"] != repo_id
-        or run["status"] != "completed" or run.get("conclusion") in {"cancelled", "timed_out", "stale"}
+        or run["status"] != "completed" or run.get("conclusion") != "success"
         or not timestamp(run["run_started_at"]) <= published <= timestamp(run["updated_at"])
-        or published > now
+        or timestamp(run["updated_at"]) > now
     ):
         raise Hold("The preview workflow run or publication time could not be verified.")
 
@@ -131,7 +134,7 @@ def reviewed_preview(repo, pull, base, head, tree, stack, digest, now, delete=Fa
         or visible.count(f"\n\n#### {stack_id} · ") != 1
     ):
         raise Hold("The visible PR plan does not match the trusted preview artifact.")
-    return published, preview_id
+    return timestamp(run["updated_at"]), preview_id
 
 
 def unedited_node(item, node_type, **fields):
@@ -173,7 +176,7 @@ def approved(repo, pull, head, published, opt_in=None):
             return f"Eligible approving review explicitly authorizes the matching {operation}."
         return "Eligible approval matches the PR revision and stack preview."
     if opt_in is not None:
-        if any(
+        if pull["user"]["id"] == pull["merged_by"]["id"] and any(
             comment["user"]["id"] == pull["user"]["id"] and (comment["body"] or "").strip() == opt_in
             and published < timestamp(comment["created_at"]) == timestamp(comment["updated_at"]) < merged
             and eligible(repo, comment["user"]) and unedited_node(comment, "IssueComment")
@@ -208,14 +211,15 @@ def approval_for_artifact(provenance_path):
     result = False
     try:
         provenance = json.loads(Path(provenance_path).read_text())
+        check_mode()
         explanation = verify_approval(provenance["fingerprint"], provenance["policy"])
         result = True
-    except (Hold, PreviewError) as error:
+    except (DeploymentError, Hold, PreviewError) as error:
         explanation = str(error)
     except (KeyError, TypeError, ValueError, OSError, subprocess.CalledProcessError, zipfile.BadZipFile):
         explanation = "GitHub could not verify the exact PR, preview, or review evidence."
     print(
-        f"\nAutomatic apply {'authorized' if result else 'held for manual approval'}. {explanation}",
+        f"\nAutomatic apply {'authorized' if result else 'held'}. {explanation}",
     )
     output("authorized", str(result).lower())
 

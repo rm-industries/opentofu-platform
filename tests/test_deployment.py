@@ -149,7 +149,17 @@ class DeploymentTest(unittest.TestCase):
                 clock.fromisoformat.side_effect = datetime.fromisoformat
                 clock.now.return_value = NOW
                 DEPLOY.fetch(temp, NOW)
-                DEPLOY.ready(temp)
+                with self.assertRaisesRegex(DEPLOY.DeploymentError, "plan-only"):
+                    DEPLOY.ready(temp)
+                config = Path(temp, "client.json")
+                with patch.dict(os.environ, {"OPENTOFU_CLIENT_CONFIG": str(config)}):
+                    config.write_text(json.dumps({"deployment": {"default": "automatic", "stacks": {STACK: "manual"}}}))
+                    with self.assertRaisesRegex(DEPLOY.DeploymentError, "no comparable fingerprint"):
+                        DEPLOY.ready(temp)
+                    with patch.dict(os.environ, {"GITHUB_EVENT_NAME": "push"}), self.assertRaisesRegex(
+                        DEPLOY.DeploymentError, "manual"
+                    ):
+                        DEPLOY.check_mode()
                 clock.now.return_value = NOW + timedelta(hours=1)
                 with self.assertRaises(DEPLOY.DeploymentError):
                     DEPLOY.ready(temp)
@@ -180,6 +190,9 @@ class DeploymentTest(unittest.TestCase):
                  patch.object(DEPLOY, "datetime") as clock:
                 clock.fromisoformat.side_effect = datetime.fromisoformat
                 clock.now.return_value = NOW
+                config = Path(temp, "client.json")
+                config.write_text(json.dumps({"deployment": {"default": "automatic"}}))
+                os.environ["OPENTOFU_CLIENT_CONFIG"] = str(config)
                 DEPLOY.fetch(temp, NOW)
                 with self.assertRaisesRegex(DEPLOY.DeploymentError, "no comparable fingerprint"):
                     DEPLOY.ready(temp)

@@ -366,6 +366,8 @@ class Harness:
             "PATH": f"{FAKES}{os.pathsep}{os.environ['PATH']}", "HOME": os.environ.get("HOME", str(self.root)),
             "LANG": "C.UTF-8", "TMPDIR": str(runner_temp),
             "GITHUB_REPOSITORY": self.github["repository"], "GITHUB_REPOSITORY_ID": str(self.github["repository_id"]),
+            **{"GITHUB_" + key.upper(): str(self.github[key])
+               for key in ("actor", "actor_id", "triggering_actor") if key in self.github},
             "GITHUB_SHA": self.github["sha"], "GITHUB_REF": self.github["ref"],
             "GITHUB_EVENT_NAME": self.github["event_name"], "GITHUB_EVENT_PATH": str(self.root / "event.json"),
             "GITHUB_RUN_ID": str(self.github["run_id"]), "GITHUB_RUN_ATTEMPT": str(self.github["run_attempt"]),

@@ -436,8 +436,9 @@ class SampleClientRegistrationTest(SampleClientPullRequest):
         self.client = shutil.copytree(CLIENT, Path(directory.name, "client"))
         config = self.client / "opentofu-client.json"
         settings = json.loads(config.read_text())
-        settings["stack_defaults"] = {"credential_profile": "example"}
-        settings["credential_profiles"] = {"example": {
+        settings["deployment"] = {"default": "manual"}
+        settings["stack_defaults"] = {"credential_profile": "widgets"}
+        settings["credential_profiles"] = {"widgets": {
             "plan_environment": "tofu-plan", "apply_environment": "tofu-apply",
             "variables": {"EXAMPLE_TOKEN": "CLOUDFLARE_API_TOKEN"},
         }}
@@ -456,7 +457,7 @@ class SampleClientRegistrationTest(SampleClientPullRequest):
             'resource "example_widget" "main" {}\n'
         )
 
-    def test_new_provider_and_registration_preview_together(self):
+    def test_new_provider_registration_through_reviewed_apply_and_verification(self):
         from html import unescape
 
         widget = resource("example_widget.main", ["create"], None, {"size": "small"})
@@ -468,6 +469,80 @@ class SampleClientRegistrationTest(SampleClientPullRequest):
         self.assertIn("#### widgets · changes", body)
         self.assertIn('**Create** <code>"example_widget.main"</code>', body)
         self.assertEqual({entry["environment"] for entry in harness.log("op")}, {"fixture-plan-environment"})
+
+        self.apply_reviewed_widget(harness, body=harness.log("gh")[0][4].split("=", 1)[1])
+
+    def apply_reviewed_widget(self, preview, body):
+        from datetime import datetime, timedelta, timezone
+        import hashlib
+
+        main = self.harness("workflow_dispatch", self.merge)
+        main.github["run_id"] = 7002
+        main.client = self.origin
+        main.plans = dict(preview.plans)
+        drift = resource("example_widget.existing", ["update"], {"count": None}, {"count": 0})
+        main.plans["stacks/widgets"] = {**main.plans["stacks/widgets"], "resource_drift": [drift]}
+        repo = f"repos/{REPOSITORY}"
+        main.gh_responses = {f"{repo}/branches/main": {"commit": {"sha": self.merge}}}
+        main.call(CALLERS / "opentofu-plan.yml", "plan", inputs={"stack_id": "widgets"})
+        self.assertFalse(any(row["command"] == "apply" for row in main.log("tofu")))
+        self.assertIn("Informational drift", (main.root / "summary.md").read_text())
+
+        now = datetime.now(timezone.utc)
+
+        def stamp(minutes):
+            return (now - timedelta(minutes=minutes)).isoformat()
+
+        def artifact(run, name, number, age):
+            archive = Path(shutil.make_archive(str(main.root / name), "zip", run.artifacts / name))
+            main.gh_responses[f"{repo}/actions/artifacts/{number}/zip"] = str(archive)
+            return {"id": number, "name": name, "created_at": stamp(age), "expired": False,
+                    "expires_at": stamp(-60), "digest": "sha256:" + hashlib.sha256(archive.read_bytes()).hexdigest()}
+
+        preview_artifact = artifact(preview, "preview-12-1-widgets", 900, 8)
+        saved = artifact(main, "widgets-plan-1", 901, 1)
+        saved["workflow_run"] = {"id": 7002, "head_sha": self.merge, "head_branch": "main",
+                                 "repository_id": 321, "head_repository_id": 321}
+        repository = {"id": 321, "full_name": REPOSITORY}
+        plan = {"id": 7002, "workflow_id": 9, "path": ".github/workflows/opentofu-plan.yml",
+                "head_branch": "main", "head_sha": self.merge, "event": "workflow_dispatch", "run_attempt": 1,
+                "repository": repository, "head_repository": repository, "run_started_at": stamp(2)}
+        pull = preview.gh_responses[f"{repo}/pulls/12"]
+        pull["head"]["ref"] = "change"
+        pull.update(merged=True, merged_by=USER, merged_at=stamp(4))
+        main.gh_responses.update({
+            f"{repo}/pulls/12": pull,
+            f"{repo}/commits/{self.merge}/pulls?per_page=100": [[{"number": 12}]],
+            f"{repo}/git/commits/{self.merge}": preview.gh_responses[f"{repo}/git/commits/{self.merge}"],
+            f"{repo}/collaborators/example-dev/permission": {"user": USER, "permission": "write"},
+            f"{repo}/issues/12/comments": [[{"body": body, "updated_at": stamp(7),
+                "user": {"login": "github-actions[bot]", "id": 41898282, "type": "Bot"}}]],
+            f"{repo}/actions/workflows/opentofu-preview.yml": {"id": 5, "path": ".github/workflows/opentofu-preview.yml"},
+            f"{repo}/actions/runs/7001": {
+                "id": 7001, "workflow_id": 5, "path": ".github/workflows/opentofu-preview.yml",
+                "event": "pull_request_target", "head_sha": self.head, "head_branch": "change", "pull_requests": [],
+                "run_attempt": 1, "repository": repository, "head_repository": repository,
+                "status": "completed", "conclusion": "success", "run_started_at": stamp(9), "updated_at": stamp(6)},
+            f"{repo}/actions/runs/7001/artifacts?name=preview-12-1-widgets&per_page=100": [{"artifacts": [preview_artifact]}],
+            f"{repo}/actions/workflows/opentofu-plan.yml": {"id": 9, "path": plan["path"]},
+            f"{repo}/actions/runs/7002": plan,
+            f"{repo}/actions/artifacts/901": saved,
+            f"{repo}/actions/runs/7002/attempts/1/jobs?per_page=100": [{"jobs": [
+                {"name": "Plan widgets", "status": "completed", "conclusion": "success"}]}],
+            f"{repo}/actions/workflows/opentofu-plan.yml/runs?branch=main&head_sha={self.merge}&per_page=100":
+                [{"workflow_runs": [plan]}],
+            f"{repo}/actions/runs/7002/artifacts?per_page=100": [{"artifacts": [saved]}],
+        })
+        main.github.update(run_id=7003, actor=USER["login"], actor_id=USER["id"], triggering_actor=USER["login"])
+        inputs = {
+            "stack_id": "widgets", "plan_run_id": "7002", "plan_artifact_id": "901",
+            "verify_credentials_only": False, "allow_delete": False}
+        with patch.dict(pull, merged_at=stamp(8)), self.assertRaisesRegex(WorkflowError, "before the merge"):
+            main.call(CALLERS / "opentofu-apply.yml", "apply", inputs=inputs)
+        main.call(CALLERS / "opentofu-apply.yml", "apply", inputs=inputs)
+        self.assertEqual([row["command"] for row in main.log("tofu") if row["command"] in ("plan", "apply")],
+                         ["plan", "apply", "plan"])
+        self.assertIn("The fresh plan requires no apply.", (main.root / "summary.md").read_text())
 
 
 class SampleClientPolicyFirstTest(SampleClientPullRequest):
