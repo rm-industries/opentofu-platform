@@ -61,7 +61,7 @@ def jwt(claims):
 
 class PlatformJobShapeTest(unittest.TestCase):
     def test_every_reusable_workflow_is_called_and_resolves_the_same_way(self):
-        self.assertEqual(len(REUSABLE), 7)
+        self.assertEqual(len(REUSABLE), 8)
         first = workflow(REUSABLE[0])["jobs"]["platform"]
         for name in REUSABLE:
             with self.subTest(name):

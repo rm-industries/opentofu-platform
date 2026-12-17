@@ -648,5 +648,58 @@ class SampleClientCallerTest(unittest.TestCase):
                 harness.call(caller, "plan")
 
 
+class ScheduledDriftTest(SampleClientHarness):
+    def report(self, harness):
+        caller = harness.root / "caller.yml"
+        caller.write_text(f"""jobs:
+  report:
+    permissions:
+      contents: read
+      id-token: write
+    uses: {PLATFORM_REPOSITORY}/.github/workflows/opentofu-drift.yml@{harness.tag}
+""")
+        harness.call(caller, "report")
+
+    def test_manual_event_cannot_start_scheduled_planning(self):
+        harness = self.harness("workflow_dispatch")
+        self.report(harness)
+        self.assertFalse(harness.log("tofu"))
+        self.assertFalse(harness.log("op"))
+
+    def test_schedule_reports_without_deployment_or_review_evidence(self):
+        harness = self.harness("schedule")
+        self.report(harness)
+        summary = (harness.root / "summary.md").read_text()
+        self.assertIn("Clean — `github-repositories`", summary)
+        self.assertIn("Changed — `example-website`", summary)
+        self.assertNotIn(ACCOUNT_SECRET, summary)
+        self.assertNotIn(BILLING_EMAIL, summary)
+        self.assertFalse(list(harness.artifacts.glob("*")))
+        self.assertNotIn("apply", [entry["command"] for entry in harness.log("tofu")])
+        self.assertEqual({entry["token"] for entry in harness.log("op")}, {"fixture-plan-token"})
+
+    def test_failed_plan_identifies_stack_without_private_logs(self):
+        harness = self.harness("schedule")
+        del harness.plans[ZONE_ROOT]
+        with self.assertRaises(WorkflowError):
+            self.report(harness)
+        summary = (harness.root / "summary.md").read_text()
+        self.assertIn("Failed — `example-zone`", summary)
+        self.assertNotIn("fake tofu", summary)
+
+    def test_refresh_and_output_changes_are_visible_without_values(self):
+        harness = self.harness("schedule")
+        harness.plans[REPOSITORIES_ROOT].update(
+            resource_drift=[{"address": "github_repository.example", "change": {"actions": ["update"]}}],
+            output_changes={"endpoint": {"actions": ["update"], "after": "private-value"}},
+        )
+        self.report(harness)
+        summary = (harness.root / "summary.md").read_text()
+        self.assertIn("Changed — `github-repositories`", summary)
+        self.assertIn("github&#95;repository.example", summary)
+        self.assertIn("root output <code>&quot;endpoint&quot;</code>", summary)
+        self.assertNotIn("private-value", summary)
+
+
 if __name__ == "__main__":
     unittest.main()

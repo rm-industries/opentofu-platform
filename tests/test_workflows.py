@@ -16,7 +16,7 @@ from workflow_yaml import load
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github/workflows"
-TRUSTED = ("opentofu-plan.yml", "opentofu-plan-stack.yml", "opentofu-apply.yml",
+TRUSTED = ("opentofu-drift.yml", "opentofu-plan.yml", "opentofu-plan-stack.yml", "opentofu-apply.yml",
            "opentofu-apply-stack.yml", "opentofu-adoption.yml")
 PREVIEW = ("opentofu-preview.yml", "opentofu-preview-pr.yml")
 CREDENTIAL_STEP = "with-stack-credentials.sh"
@@ -90,7 +90,7 @@ class TrustedWorkflowTest(unittest.TestCase):
         environments = {job["environment"] for name in TRUSTED for job in jobs(name).values() if "environment" in job}
         self.assertEqual(environments, {
             "${{ inputs.plan_environment }}", "${{ inputs.apply_environment }}",
-            "${{ needs.select.outputs.plan_environment }}",
+            "${{ needs.select.outputs.plan_environment }}", "${{ matrix.plan_environment }}",
         })
         apply = jobs("opentofu-apply-stack.yml")
         self.assertEqual(apply["apply"]["environment"], "${{ inputs.apply_environment }}")
@@ -113,7 +113,7 @@ class TrustedWorkflowTest(unittest.TestCase):
                 self.assertEqual(step["env"]["OP_SERVICE_ACCOUNT_TOKEN"], TOKEN)
                 self.assertIn("environment", job)
                 checked += 1
-        self.assertEqual(checked, 5)
+        self.assertEqual(checked, 6)
 
     def test_state_writers_share_a_state_concurrency_group_without_cancellation(self):
         groups = {}
@@ -143,8 +143,8 @@ class TrustedWorkflowTest(unittest.TestCase):
                      "TF_VAR_cloudflare_zone_id": "${{ vars.CLOUDFLARE_ZONE_ID }}"},
                 )
                 checked += 1
-        # Plan, preview, adoption, apply and the post-apply verification.
-        self.assertEqual(checked, 5)
+        # Plan, drift, preview, adoption, apply and the post-apply verification.
+        self.assertEqual(checked, 6)
 
     def test_every_credential_step_passes_the_billing_email_and_names_its_stack(self):
         checked = 0
@@ -155,7 +155,7 @@ class TrustedWorkflowTest(unittest.TestCase):
                 stack_id = {**workflow(name).get("env", {}), **job.get("env", {})}.get("STACK_ID", "")
                 self.assertRegex(stack_id, r"^\$\{\{ .+ \}\}$")
                 checked += 1
-        self.assertEqual(checked, 5)
+        self.assertEqual(checked, 6)
 
     def test_no_legacy_credential_names_remain(self):
         for name in TRUSTED + PREVIEW:

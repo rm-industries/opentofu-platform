@@ -16,7 +16,7 @@ Client repositories run this code through the platform's reusable workflows, pin
 
 ## Calling the workflows
 
-A client repository calls four workflows. Copy the callers from [`examples/client/.github/workflows`](examples/client/.github/workflows) and keep the plan and preview callers at the paths shown: the reviewed-apply and merge-approval checks look for runs of those caller files.
+The sample client calls four workflows. Scheduled drift reporting is optional. Copy the callers from [`examples/client/.github/workflows`](examples/client/.github/workflows) and keep the plan and preview callers at the paths shown: the reviewed-apply and merge-approval checks look for runs of those caller files.
 
 | Platform workflow | Caller file in the client | Caller triggers |
 | --- | --- | --- |
@@ -24,6 +24,23 @@ A client repository calls four workflows. Copy the callers from [`examples/clien
 | `opentofu-preview.yml` | `.github/workflows/opentofu-preview.yml` (required path) | `pull_request_target` to `main` (`opened`, `reopened`, `synchronize`, `edited`), `push` to `main` |
 | `opentofu-apply.yml` | any | `workflow_dispatch` |
 | `opentofu-adoption.yml` | any | `workflow_dispatch` |
+| `opentofu-drift.yml` | any (optional) | `schedule` on `main` |
+
+Scheduled drift reports are off by default. To opt in, copy the plan caller below to a separate
+workflow. Replace its entire `on` block with the schedule below, call `opentofu-drift.yml` at an
+exact platform revision containing this workflow, and remove `with`, `actions: read` and
+`pull-requests: read`. Keep `contents: read` and `id-token: write` for checkout and platform resolution.
+Use plan-only credentials, including for any caller-supplied 1Password token.
+
+```yaml
+on:
+  schedule:
+    - cron: '17 4 * * *'
+```
+
+Each stack reports **Clean**, **Changed** or **Failed** in the Actions summary. Review sanitized
+differences and open a PR for any remediation. Failed plans fail the run while other stacks continue.
+The workflow never uploads plans, reads approvals or applies changes.
 
 The plan caller:
 

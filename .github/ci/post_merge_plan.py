@@ -6,6 +6,7 @@ Usage: post_merge_plan.py MODE PRIVATE_DIR [ARTIFACT_DIR]
 - `save`: the post-merge saved plan. Writes the provenance and applicable plan to ARTIFACT_DIR, and the policy
   output.
 - `verify`: the read-only check after an apply. Fails when the fresh plan has any difference. Writes nothing.
+- `drift`: report scheduled differences without saving evidence.
 - `local`: a plan on an operator's machine (scripts/local-plan.sh). Writes nothing.
 """
 
@@ -22,6 +23,7 @@ from stacks import load_stacks
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 from plan_fingerprint import fingerprint, read_plan
 from plan_rendering import PreviewError, render
+from reviewed_plan import render_output_changes
 
 
 def output(name, value):
@@ -41,7 +43,8 @@ class Mode:
 SAVE = Mode("saved plan", saves_artifact=True)
 VERIFY = Mode("verify", require_no_changes=True)
 LOCAL = Mode("local plan")
-MODES = {"save": SAVE, "verify": VERIFY, "local": LOCAL}
+DRIFT = Mode("drift")
+MODES = {"drift": DRIFT, "save": SAVE, "verify": VERIFY, "local": LOCAL}
 
 
 def classify(private_directory, mode, artifact_directory=None):
@@ -54,6 +57,16 @@ def classify(private_directory, mode, artifact_directory=None):
     profile = stack["credential_profile"]
     policy = rollout_policy(plan, profile)
     applicable = policy in {"routine", "delete", "repository-risk"}
+
+    if mode is DRIFT:
+        if plan.get("errored") or plan.get("complete") is False or plan.get("deferred_changes"):
+            raise PreviewError("The scheduled plan is incomplete.")
+        status = "Clean" if policy == "no-changes" and not plan.get("resource_drift") else "Changed"
+        preview = render(path, profile=profile)
+        print(f"### {status} — `{stack_id}`\n")
+        print(preview)
+        print(render_output_changes(plan))
+        return
 
     if mode.require_no_changes and policy != "no-changes":
         raise PreviewError("Fresh read-only verification found differences.")
@@ -68,8 +81,6 @@ def classify(private_directory, mode, artifact_directory=None):
             pass
 
     if applicable and plan.get("output_changes"):
-        from reviewed_plan import render_output_changes
-
         print(render_output_changes(plan))
 
     if policy == "blocked":
