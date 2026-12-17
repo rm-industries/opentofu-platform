@@ -245,6 +245,37 @@ profiles keep their environments. Changing the default affects every implicit re
 To preserve bindings, first pin those entries to their current profile in a separate PR. Without
 `stack_defaults`, the existing explicit-profile registry rules continue to apply.
 
+### Provider credentials
+
+Add profiles to the trusted `opentofu-client.json` in a policy PR. For example, these fields
+let a new stack inherit a read-only token for preview and a different token for deployment.
+
+```json
+{
+  "stack_defaults": {"credential_profile": "example"},
+  "credential_profiles": {
+    "example": {
+      "plan_environment": "example-plan",
+      "apply_environment": "example-deploy",
+      "variables": {"EXAMPLE_TOKEN": "SERVICE_TOKEN"}
+    }
+  }
+}
+```
+
+Configure each GitHub environment with its own scoped 1Password Environment. Store the
+read-only and deployment values under the same source name (`SERVICE_TOKEN`) in their
+respective stores. Keep deployment secrets out of every plan store. Profiles may share
+environments within a role. Plan and apply environment names must be disjoint across all
+profiles. Built-in names are reserved. A proposed new stack can use a custom profile only
+through the trusted default.
+
+Each mapping key is a destination and its value names a required source. Use uppercase
+credential names ending in `_TOKEN`, `_KEY`, `_SECRET`, `_PASSWORD`, `_ID`, `_PEM` or
+`_PASSPHRASE`, outside reserved control and state namespaces. Destinations can also be
+`TF_VAR_<identifier>` except the state passphrase. Credential mappings supply inputs only.
+Custom profiles still need policy and rendering support before end-to-end deployment.
+
 ### Non-production website
 
 With `website.staging`, the `website-hosting` profile also owns:

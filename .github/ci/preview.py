@@ -247,6 +247,8 @@ def preview_stacks(proposed):
             if name in current:
                 if stack != current[name]:
                     raise PreviewError(f"{name}: restore the registered root, state and credential binding.")
+            elif not default and "variables" in profiles[stack["credential_profile"]]:
+                raise ValueError("New stacks need an approved default for custom credentials.")
             elif default and stack["credential_profile"] != default:
                 raise PreviewError(f"{name}: omit credential_profile to inherit the approved default.")
             else:

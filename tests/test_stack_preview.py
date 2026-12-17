@@ -386,6 +386,43 @@ class NewStackPreviewTests(PreviewHarness):
                 self.assertNotEqual(checked.returncode, 0)
                 self.assertIn(reason, checked.stderr)
 
+    def test_custom_default_selects_only_trusted_plan_environment(self):
+        config = self.folder / "custom.json"
+        config.write_text(json.dumps({
+            "stack_defaults": {"credential_profile": "example"},
+            "credential_profiles": {"example": {
+                "plan_environment": "isolated-plan", "apply_environment": "isolated-deploy",
+                "variables": {"EXAMPLE_TOKEN": "SERVICE_TOKEN"},
+            }},
+        }))
+        entry = {"root": NEW_ENTRY["root"], "state_identity": NEW_ENTRY["state_identity"]}
+        checked = self.run_script("select", TEST_PR_REGISTRY=json.dumps({**REGISTRY, NEW_STACK: entry}),
+                                  OPENTOFU_CLIENT_CONFIG=str(config))
+        self.assertEqual(checked.returncode, 0, checked.stderr)
+        self.assertEqual(self.matrix()[NEW_STACK]["plan_environment"], "isolated-plan")
+        self.assertNotIn("isolated-deploy", self.outputs()["matrix"])
+
+    def test_privileged_profile_cannot_be_selected_without_a_default(self):
+        config = self.folder / "custom.json"
+        profile = {"plan_environment": "isolated-plan", "apply_environment": "isolated-deploy",
+                   "variables": {}}
+        config.write_text(json.dumps({"credential_profiles": {"privileged": profile}}))
+        registry = {**REGISTRY, NEW_STACK: {**NEW_ENTRY, "credential_profile": "privileged"}}
+        checked = self.run_script("select", TEST_PR_REGISTRY=json.dumps(registry),
+                                  OPENTOFU_CLIENT_CONFIG=str(config))
+        self.assertEqual(checked.returncode, 0, checked.stderr)
+        self.assertNotIn(NEW_STACK, self.matrix())
+        self.assertNotIn("isolated-plan", self.outputs()["matrix"])
+
+    def test_plan_environment_cannot_reuse_a_deployment_environment(self):
+        config = self.folder / "custom.json"
+        config.write_text(json.dumps({"credential_profiles": {"example": {
+            "plan_environment": "tofu-apply", "apply_environment": "isolated-deploy", "variables": {},
+        }}}))
+        checked = self.run_script("select", OPENTOFU_CLIENT_CONFIG=str(config))
+        self.assertNotEqual(checked.returncode, 0)
+        self.assertIn("separate", checked.stderr)
+
     def defaults(self):
         path = self.folder / "defaults.json"
         path.write_text('{"stack_defaults":{"credential_profile":"cloudflare-zone"}}')
