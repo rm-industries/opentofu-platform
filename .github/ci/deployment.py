@@ -174,10 +174,10 @@ def reject_superseded(root, selected_run, selected_artifact):
 
 
 def check_policy(policy):
-    from plan_policy import PROFILES
+    from plan_policy import profile_settings
     from stacks import load_stacks
 
-    settings = PROFILES[load_stacks()[os.environ["STACK_ID"]]["credential_profile"]]
+    settings = profile_settings(load_stacks()[os.environ["STACK_ID"]]["credential_profile"])
     if policy not in settings.apply_policies:
         raise DeploymentError(settings.unsupported_apply)
     event = os.environ["GITHUB_EVENT_NAME"]

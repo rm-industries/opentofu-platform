@@ -1,3 +1,4 @@
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -21,6 +22,10 @@ shift 4
 role=${EXPECTED_ENVIRONMENT#ex-ci-}
 pem() { printf -- "-----BEGIN %s-----%s-----END %s-----" "PRIVATE KEY" "$1" "PRIVATE KEY"; }
 export R2_STATE_ACCESS_KEY_ID=state-key R2_STATE_SECRET_ACCESS_KEY=state-secret TOFU_STATE_PASSPHRASE=fixture-passphrase
+if [[ -n "$B2_STATE_ENDPOINT" && "$CREDENTIAL_PROFILE" == example ]]; then
+  export B2_STATE_ACCESS_KEY_ID=b2-key B2_STATE_SECRET_ACCESS_KEY=b2-secret
+fi
+if [[ "$CREDENTIAL_PROFILE" == example ]]; then export SERVICE_TOKEN="service-$role" PRIVATE_DEPLOY_TOKEN=forbidden TF_CLI_ARGS=forbidden; fi
 export CLOUDFLARE_API_TOKEN="cloudflare-$role" GITHUB_APP_ID="app-$role" GITHUB_APP_INSTALLATION_ID="installation-$role"
 if [[ "$role" == plan ]]; then export GITHUB_APP_PRIVATE_KEY_PEM="$(pem cGxhbg==)"; fi
 if [[ "$role" == deploy ]]; then export GITHUB_APP_PRIVATE_KEY_PEM="$(pem ZGVwbG95)"; fi
@@ -30,7 +35,7 @@ exec "$@"
 
 # The command stands in for OpenTofu and prints only names and non-secret fixture values.
 PROBE = r'''
-for name in OP_SERVICE_ACCOUNT_TOKEN GH_TOKEN GITHUB_TOKEN AWS_SESSION_TOKEN R2_STATE_ACCESS_KEY_ID \
+for name in B2_STATE_ACCESS_KEY_ID B2_STATE_SECRET_ACCESS_KEY EXAMPLE_TOKEN SERVICE_TOKEN PRIVATE_DEPLOY_TOKEN TF_CLI_ARGS OP_SERVICE_ACCOUNT_TOKEN GH_TOKEN GITHUB_TOKEN AWS_SESSION_TOKEN R2_STATE_ACCESS_KEY_ID \
             R2_STATE_SECRET_ACCESS_KEY TOFU_STATE_PASSPHRASE GITHUB_APP_ID GITHUB_APP_INSTALLATION_ID \
             GITHUB_APP_PRIVATE_KEY_PEM CLOUDFLARE_API_TOKEN TF_VAR_cloudflare_zone_id TF_VAR_cloudflare_account_id \
             TF_VAR_github_app_id TF_VAR_github_app_installation_id TF_VAR_github_app_private_key \
@@ -92,6 +97,44 @@ class StackCredentialsTest(unittest.TestCase):
         result = subprocess.run(["bash", str(WRAPPER), role, "bash", "-c", PROBE],
                                 env=env, capture_output=True, text=True)
         return result, dict(item.split("=", 1) for item in result.stdout.split("\0") if item)
+
+    def mapped(self, destination="EXAMPLE_TOKEN", **overrides):
+        config = Path(self.env["PATH"].split(":")[0], "opentofu-client.json")
+        config.write_text(json.dumps({"credential_profiles": {"example": {
+            "plan_environment": "example-plan", "apply_environment": "example-apply",
+            "variables": {destination: "SERVICE_TOKEN"},
+        }}}))
+        return self.load("example", "read", STACK_ID="example-site", OPENTOFU_CLIENT_CONFIG=str(config),
+                         **overrides)
+
+    def test_provider_receives_only_mapped_plan_input_and_state(self):
+        result, seen = self.mapped()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(seen, {**STATE, "EXAMPLE_TOKEN": "service-plan"})
+
+    def test_mapped_provider_with_b2_state(self):
+        endpoint = "https://s3.example.com"
+        result, seen = self.mapped(R2_STATE_ENDPOINT=None, R2_STATE_REGION=None,
+                                   B2_STATE_ENDPOINT=endpoint, B2_STATE_REGION="us-west-004")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(seen, {
+            **STATE, "EXAMPLE_TOKEN": "service-plan", "AWS_ENDPOINT_URL_S3": endpoint,
+            "AWS_REGION": "us-west-004", "AWS_ACCESS_KEY_ID": "b2-key", "AWS_SECRET_ACCESS_KEY": "b2-secret",
+        })
+
+    def test_mapping_rejects_execution_controls_and_invalid_names(self):
+        for name in ("PATH", "BASH_ENV", "TF_CLI_ARGS", "AWS_ACCESS_KEY_ID", "GITHUB_TOKEN",
+                     "LD_PRELOAD", "PYTHONPATH", "BAD-NAME", "TF_VAR_shared_state_passphrase"):
+            with self.subTest(name=name):
+                result, seen = self.mapped(name)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(seen, {})
+                self.assertNotIn("service-plan", result.stderr)
+
+    def test_missing_provider_secret_cannot_fall_back_to_inherited_value(self):
+        result, seen = self.mapped(OMIT="SERVICE_TOKEN", SERVICE_TOKEN="inherited")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(seen, {})
 
     def test_cloudflare_zone_roles_see_only_their_own_token_and_state(self):
         for role, environment in (("read", "plan"), ("write", "deploy")):

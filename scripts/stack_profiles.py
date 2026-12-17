@@ -1,6 +1,6 @@
 """Each credential profile's ownership boundary, apply rules and preview layout, in one table.
 
-Adding a profile means adding one `StackProfile` entry to `PROFILES`. Every policy site reads it: the rollout
+Custom profiles use the generic reviewed-plan rules. Every policy site reads it: the rollout
 policy, the reviewed apply check, the post-merge plan summary, the PR preview and the plan renderer.
 """
 
@@ -387,10 +387,25 @@ PROFILES = {
 }
 
 
+GENERIC = StackProfile(
+    owned=None, risk_policy="delete", resource_risk_policy=None,
+    apply_policies={"routine", "delete"}, manual_apply=True, manual_delete_block=None,
+    unsupported_apply=UNSUPPORTED_APPLY, block_reason=None,
+    delete_notice="This plan requires explicit confirmation for the high-impact changes.",
+    renderers={}, renders_replacements=False, table_type=None, table_fields=(), no_changes="No changes.",
+    unknown_bindings=(),
+)
+
+
+def profile_settings(profile):
+    """Resolve layout and apply rules after credential registration."""
+    return PROFILES.get(profile, GENERIC)
+
+
 def owns(profile, plan, resource):
     """Whether the profile owns every side of a resource change: the before values of what it deletes or
     updates, and the planned values of what it creates or updates."""
-    owned = PROFILES[profile].owned
+    owned = profile_settings(profile).owned
     if owned is None:
         return True
     change = resource["change"]

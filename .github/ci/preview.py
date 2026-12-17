@@ -13,7 +13,7 @@ import time
 from urllib.parse import quote
 
 from deployment import paginated, sha256
-from plan_policy import PROFILES, rollout_policy
+from plan_policy import profile_settings, rollout_policy
 from stacks import ID, RegistrationError, default_profile, load_profiles, load_stacks, stack_entry, validate_bindings
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
@@ -247,6 +247,8 @@ def preview_stacks(proposed):
             if name in current:
                 if stack != current[name]:
                     raise PreviewError(f"{name}: restore the registered root, state and credential binding.")
+            elif not default and "variables" in profiles[stack["credential_profile"]]:
+                raise ValueError("New stacks need an approved default for custom credentials.")
             elif default and stack["credential_profile"] != default:
                 raise PreviewError(f"{name}: omit credential_profile to inherit the approved default.")
             else:
@@ -491,7 +493,7 @@ def stack_preview(filename, checkout):
     profile = stack["credential_profile"]
     policy = rollout_policy(plan, profile)
     summary = render(filename, profile=profile)
-    block_reason = PROFILES[profile].block_reason
+    block_reason = profile_settings(profile).block_reason
     if block_reason and changes and policy == "blocked":
         summary += f"\n{block_reason}\n"
     if output_changes:

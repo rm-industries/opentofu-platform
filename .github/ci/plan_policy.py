@@ -4,21 +4,22 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
-from stack_profiles import GITHUB_APPLY_BLOCK, HOSTING_APPLY_BLOCK, PROFILES, owns  # noqa: E402,F401
+from stack_profiles import GITHUB_APPLY_BLOCK, HOSTING_APPLY_BLOCK, PROFILES, owns, profile_settings  # noqa: E402,F401
 
 # The order in which a plan's policy escalates: a later policy's opt-in covers the earlier ones.
 RANK = ("no-changes", "routine", "delete", "repository-risk")
 
 
 def rollout_policy(plan, profile="cloudflare-zone"):
+    from stacks import load_profiles
     from reviewed_plan import classify_change, has_material_drift, output_policy
 
     if (
         plan.get("errored") or plan.get("complete") is False or plan.get("deferred_changes")
-        or has_material_drift(plan) or profile not in PROFILES
+        or has_material_drift(plan) or (profile not in PROFILES and profile not in load_profiles())
     ):
         return "blocked"
-    settings = PROFILES[profile]
+    settings = profile_settings(profile)
     policy = output_policy(plan, settings.risk_policy)
     if policy == "blocked":
         return policy

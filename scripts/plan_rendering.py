@@ -389,9 +389,9 @@ HOSTING_RENDERERS = {
 
 def render(filename, purpose="preview", profile="cloudflare-zone"):
     from reviewed_plan import bound_unknowns, render_change
-    from stack_profiles import PROFILES
+    from stack_profiles import profile_settings
 
-    settings = PROFILES[profile]
+    settings = profile_settings(profile)
     renderers, resource_type, fields = settings.renderers, settings.table_type, settings.table_fields
     github = resource_type == "github_repository"
     plan = json.loads(Path(filename).read_text())

@@ -2,6 +2,7 @@ from copy import deepcopy
 from pathlib import Path
 import sys
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from reviewed_plan import classify_change, has_material_drift, output_policy, render_change
@@ -190,6 +191,9 @@ class GenericRepositoryPlanTests(unittest.TestCase):
                     "after_unknown": {} if actions == ["delete"] else {"nodes": [{"endpoint": True}]},
                 }
                 self.assertEqual(rollout_policy(plan, "github-repositories"), expected)
+                with patch("stacks.load_profiles", return_value={"example": {}}):
+                    self.assertEqual(rollout_policy(plan, "example"), expected)
+                    self.assertEqual(rollout_policy(plan, "unregistered"), "blocked")
         resource["change"].update(actions=["update"], after_unknown={"nodes": [{"size": True}]})
         self.assertEqual(rollout_policy(plan, "github-repositories"), "blocked")
 

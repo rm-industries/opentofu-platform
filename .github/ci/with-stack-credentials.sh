@@ -20,15 +20,14 @@ if [[ "${CREDENTIAL_SOURCE:-}" != onepassword-service-account ]]; then
 fi
 
 loaded=false
-if [[ "${1:-}" == loaded ]]; then
+stage=${1:-}
+if [[ "$stage" == loaded || "$stage" == mapped ]]; then
   loaded=true
   shift
 fi
 role=${1:-}
 [[ "$role" == read || "$role" == write ]] || fail 'Expected the credential role read or write.'
 profile=${CREDENTIAL_PROFILE:-}
-[[ "$profile" == cloudflare-zone || "$profile" == github-repositories || "$profile" == website-hosting ]] ||
-  fail 'Expected the credential profile cloudflare-zone, github-repositories or website-hosting.'
 (( $# > 1 )) || fail 'Expected a command to run with the loaded credentials.'
 [[ -n "${STACK_ID:-}" ]] || fail 'Missing STACK_ID. The workflow must name the registered stack.'
 
@@ -60,6 +59,10 @@ fi
 if [[ "$loaded" == false ]]; then
   require OP_SERVICE_ACCOUNT_TOKEN OP_ENVIRONMENT_ID
   unset "${environment_values[@]}" "${derived_values[@]}"
+  case "$profile" in
+    cloudflare-zone|github-repositories|website-hosting) ;;
+    *) exec python3 -I "$(dirname "$0")/provider_credentials.py" "$0" "$@" ;;
+  esac
   exec op run --environment "$OP_ENVIRONMENT_ID" -- bash "$0" loaded "$@"
 fi
 shift
@@ -99,6 +102,9 @@ case "$profile" in
     load_github_app
     export CLOUDFLARE_API_TOKEN
     ;;
+  *)
+    [[ "$stage" == mapped ]] || fail 'Expected mapped provider credentials.'
+    ;;
 esac
 
 # The organization settings stack needs the billing email, a non-secret variable on the plan and apply GitHub
@@ -107,7 +113,7 @@ if [[ "$STACK_ID" == github-organization ]]; then
   [[ "$profile" == github-repositories ]] || fail 'The organization stack uses the github-repositories profile.'
   require ORGANIZATION_BILLING_EMAIL
   export TF_VAR_billing_email="$ORGANIZATION_BILLING_EMAIL"
-else
+elif [[ "$stage" != mapped ]]; then
   unset TF_VAR_billing_email
 fi
 unset ORGANIZATION_BILLING_EMAIL

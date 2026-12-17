@@ -19,8 +19,44 @@ class RegistrationError(ValueError):
     pass
 
 
+def provider_variable(name):
+    # Restrict names to credential-shaped inputs. Never let a mapping control
+    # shell startup, OpenTofu execution, workflow commands or state access.
+    return (isinstance(name, str)
+            and not name.startswith(("AWS_", "R2_", "B2_", "OP_", "GITHUB_", "GH_", "TF_", "TOFU_",
+                                     "LD_", "DYLD_", "PYTHON", "BASH", "RUNNER_", "ACTIONS_", "GIT_"))
+            and re.fullmatch(r"[A-Z][A-Z0-9_]*_(TOKEN|KEY|SECRET|PASSWORD|ID|PEM|PASSPHRASE)", name)
+            and name not in {"STACK_ID", "PLAN_RUN_ID", "PLAN_ARTIFACT_ID"})
+
+
 def load_profiles():
-    return json.loads(Path(__file__).with_name("credential-profiles.json").read_text())
+    profiles = json.loads(Path(__file__).with_name("credential-profiles.json").read_text())
+    try:
+        config = json.loads(client_config_path().read_text())
+    except FileNotFoundError:
+        return profiles
+    custom = config.get("credential_profiles", {}) if isinstance(config, dict) else None
+    if not isinstance(custom, dict):
+        raise RegistrationError("Expected a credential_profiles object.")
+    for name, settings in custom.items():
+        if (name in profiles or not re.fullmatch(ID, name) or not isinstance(settings, dict)
+                or set(settings) != {"plan_environment", "apply_environment", "variables"}
+                or not all(isinstance(settings[key], str) and re.fullmatch(ID, settings[key])
+                           for key in ("plan_environment", "apply_environment"))
+                or not isinstance(settings["variables"], dict)):
+            raise RegistrationError("Invalid credential profile or built-in override.")
+        for destination, source in settings["variables"].items():
+            if not provider_variable(source) or not (
+                provider_variable(destination)
+                or (re.fullmatch(r"TF_VAR_[a-zA-Z_][a-zA-Z0-9_]*", destination)
+                    and destination != "TF_VAR_shared_state_passphrase")
+            ):
+                raise RegistrationError("Invalid provider credential variable.")
+        profiles[name] = settings
+    if ({p["plan_environment"] for p in profiles.values()}
+            & {p["apply_environment"] for p in profiles.values()}):
+        raise RegistrationError("Keep plan and apply environments separate.")
+    return profiles
 
 
 def default_profile(profiles):

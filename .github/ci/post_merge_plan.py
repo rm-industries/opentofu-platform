@@ -16,7 +16,7 @@ import shutil
 import sys
 
 from deployment import DeploymentError, record
-from plan_policy import PROFILES, rollout_policy
+from plan_policy import profile_settings, rollout_policy
 from stacks import load_stacks
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
@@ -73,7 +73,7 @@ def classify(private_directory, mode, artifact_directory=None):
         print(render_output_changes(plan))
 
     if policy == "blocked":
-        print(PROFILES[profile].block_reason or (
+        print(profile_settings(profile).block_reason or (
             "Apply is blocked. This plan contains unsupported operations, replacements, or state drift."
         ))
     elif policy == "no-changes":
@@ -81,7 +81,7 @@ def classify(private_directory, mode, artifact_directory=None):
     elif policy == "repository-risk":
         print("This plan requires explicit repository-risk opt-in in the matching PR.")
     elif policy == "delete":
-        print(PROFILES[profile].delete_notice)
+        print(profile_settings(profile).delete_notice)
     if not mode.saves_artifact:
         return
 
