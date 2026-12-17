@@ -373,6 +373,33 @@ NEW_ENTRY = {
 class NewStackPreviewTests(PreviewHarness):
     proposed = {**REGISTRY, NEW_STACK: NEW_ENTRY}
 
+    def test_defaults_reject_collisions_and_rebinding_before_planning(self):
+        for name, entry, reason in (
+            (NEW_STACK, {**NEW_ENTRY, "root": REGISTRY[ZONE_STACK]["root"]}, "root"),
+            (NEW_STACK, {**NEW_ENTRY, "state_identity": REGISTRY[ZONE_STACK]["state_identity"]}, "state_identity"),
+            (NEW_STACK, {**NEW_ENTRY, "credential_profile": "github-repositories"}, "credential_profile"),
+            (ZONE_STACK, NEW_ENTRY, "binding"),
+        ):
+            with self.subTest(reason=reason):
+                checked = self.run_script("select", TEST_PR_REGISTRY=json.dumps({**REGISTRY, name: entry}),
+                                          **self.defaults())
+                self.assertNotEqual(checked.returncode, 0)
+                self.assertIn(reason, checked.stderr)
+
+    def defaults(self):
+        path = self.folder / "defaults.json"
+        path.write_text('{"stack_defaults":{"credential_profile":"cloudflare-zone"}}')
+        return {"OPENTOFU_CLIENT_CONFIG": str(path)}
+
+    def test_minimal_registration_inherits_the_base_profile_once(self):
+        entry = {key: NEW_ENTRY[key] for key in ("root", "state_identity")}
+        checked = self.run_script("select", TEST_PR_REGISTRY=json.dumps({**REGISTRY, NEW_STACK: entry}),
+                                  **self.defaults())
+        self.assertEqual(checked.returncode, 0, checked.stderr)
+        self.assertEqual(self.outputs()["count"], "3")
+        self.assertEqual(self.matrix()[NEW_STACK]["credential_profile"], "cloudflare-zone")
+        self.assertEqual(self.matrix()[NEW_STACK]["plan_environment"], "tofu-plan")
+
     def test_new_stack_from_the_test_merge_registry_is_planned_with_plan_credentials(self):
         checked = self.run_script("select")
         self.assertEqual(checked.returncode, 0, checked.stderr)

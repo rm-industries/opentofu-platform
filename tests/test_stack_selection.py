@@ -22,7 +22,7 @@ REPOSITORIES_STACK = {
 
 
 class StackSelectionTest(unittest.TestCase):
-    def select(self, *args, registry):
+    def select(self, *args, registry, defaults=None):
         with tempfile.TemporaryDirectory() as directory:
             repository = Path(directory, "repository")
             (repository / ".github/ci").mkdir(parents=True)
@@ -34,12 +34,23 @@ class StackSelectionTest(unittest.TestCase):
             for entry in registry.values():
                 (repository / entry["root"]).mkdir(parents=True, exist_ok=True)
             output = Path(directory, "output")
+            env = {**os.environ, "GITHUB_OUTPUT": str(output)}
+            if defaults is not None:
+                config = repository / "opentofu-client.json"
+                config.write_text(json.dumps({"stack_defaults": defaults}))
+                env["OPENTOFU_CLIENT_CONFIG"] = str(config)
             result = subprocess.run(
                 [sys.executable, repository / ".github/ci/stacks.py", *args],
-                cwd=repository, env={**os.environ, "GITHUB_OUTPUT": str(output)}, capture_output=True, text=True,
+                cwd=repository, env=env, capture_output=True, text=True,
             )
             outputs = dict(line.split("=", 1) for line in output.read_text().splitlines()) if output.exists() else {}
             return result, outputs
+
+    def test_invalid_default_names_the_setting_to_fix(self):
+        result, outputs = self.select(registry={"example": ZONE_STACK}, defaults={"credential_profile": "unknown"})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("stack_defaults.credential_profile", result.stderr)
+        self.assertFalse(outputs)
 
     def test_selected_and_matrix_operations_share_the_stack_state_lock(self):
         registry = {"example-dns": ZONE_STACK, "github-repositories": REPOSITORIES_STACK}

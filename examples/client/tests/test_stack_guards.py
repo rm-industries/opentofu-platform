@@ -37,7 +37,10 @@ def secrets(text):
 
 def hosting_roots():
     registry = json.loads((ROOT / "opentofu-stacks.json").read_text())
-    return [entry["root"] for entry in registry.values() if entry["credential_profile"] == "website-hosting"]
+    config = json.loads((ROOT / "opentofu-client.json").read_text())
+    default = config.get("stack_defaults", {}).get("credential_profile")
+    return [entry["root"] for entry in registry.values()
+            if entry.get("credential_profile", default) == "website-hosting"]
 
 
 class StackGuardsTest(unittest.TestCase):
