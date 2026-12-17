@@ -2,7 +2,7 @@
 
 import re
 
-from plan_rendering import ACTIONS, code, concealed, sensitive_field
+from plan_rendering import ACTIONS, HOSTING_RENDERERS, ZONE_RENDERERS, code, concealed, sensitive_field
 from stack_profiles import PROFILES
 
 # These remote identifiers are computed by the provider. Keep their unknown
@@ -313,12 +313,60 @@ def repository_risk(resource):
     )
 
 
+ABSENT = object()
+
+
+def child(value, key, default):
+    if isinstance(value, dict):
+        return value.get(key, default)
+    if isinstance(value, list):
+        return value[key] if key < len(value) else default
+    return default
+
+
+def differences(path, old, new, before_mask, after_mask, unknown):
+    masks = (before_mask, after_mask, unknown)
+    values = (old, new, *masks)
+    containers = {type(value) for value in values if isinstance(value, (dict, list))}
+    # Only descend when both sides and their masks share a shape.
+    if len(containers) == 1 and not any(mask is True for mask in masks) and all(
+        value is ABSENT or isinstance(value, (dict, list)) for value in (old, new)
+    ):
+        if dict in containers:
+            keys = sorted({key for value in values if isinstance(value, dict) for key in value})
+        else:
+            keys = range(max(len(value) for value in values if isinstance(value, list)))
+        if keys:
+            for key in keys:
+                name = f"{path}[{key}]" if isinstance(key, int) else f"{path}.{key}" if path else key
+                yield from differences(name, child(old, key, ABSENT), child(new, key, ABSENT),
+                                       *(child(mask, key, False) for mask in masks))
+            return
+    if type(old) is type(new) and old == new and not concealed(unknown):
+        return
+    if concealed(before_mask) or concealed(after_mask):
+        detail = "_sensitive_"
+    else:
+        before = "_absent_" if old is ABSENT else code(old)
+        after = "_absent_" if new is ABSENT else code(new)
+        detail = f"{before} → " + ("_known after apply_" if concealed(unknown) else after)
+    yield f"- {code(path or '(resource)')}: {detail}"
+
+
 def render_change(resource):
     change = resource["change"]
     actions = tuple(change["actions"])
     before, after = change.get("before") or {}, change.get("after") or {}
     unknown = change.get("after_unknown", {})
     lines = [f"**{ACTIONS[actions]}** {code(resource['address'])}"]
+    kind = resource["type"]
+    if kind not in HOSTING_RENDERERS and kind not in ZONE_RENDERERS and kind not in SECURITY_SETTINGS | {
+        "github_issue_label", "github_repository", "github_repository_ruleset",
+        "cloudflare_dns_record", "cloudflare_account_token", ORGANIZATION_SETTINGS,
+    }:
+        lines.extend(differences("", before, after, change.get("before_sensitive", False),
+                                 change.get("after_sensitive", False), unknown))
+        return "\n".join(lines)
     ruleset = resource["type"] == "github_repository_ruleset"
     # A label's fields are short display strings; code() escapes any markup in them.
     label = resource["type"] == "github_issue_label"

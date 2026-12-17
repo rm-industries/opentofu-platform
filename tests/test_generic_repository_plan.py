@@ -8,6 +8,22 @@ from reviewed_plan import classify_change, has_material_drift, output_policy, re
 
 
 class GenericRepositoryPlanTests(unittest.TestCase):
+    def test_nested_diff_distinguishes_json_types_and_masks_both_sides(self):
+        summary = render_change({
+            "address": "example_widget.main", "type": "example_widget",
+            "change": {
+                "actions": ["update"],
+                "before": {"config": {"flag": 1}, "key": "old-secret"},
+                "after": {"config": {"flag": True}, "optional": None, "key": "new-secret"},
+                "after_sensitive": {"key": True},
+            },
+        })
+        self.assertIn("config.flag", summary)
+        self.assertIn("<code>1</code> → <code>true</code>", summary)
+        self.assertIn("_absent_ → <code>null</code>", summary)
+        self.assertIn("_sensitive_", summary)
+        self.assertNotIn("secret", summary)
+
     def test_new_resource_needs_no_resource_specific_policy(self):
         resource = {
             "address": "provider_new_resource.example",
