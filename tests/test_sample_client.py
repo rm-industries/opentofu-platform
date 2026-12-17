@@ -7,6 +7,7 @@ workflow's declared inputs, secrets and permissions, then runs the platform's jo
 
 import base64
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -152,6 +153,48 @@ class SampleClientPlanTest(SampleClientHarness):
                 self.assertRegex(config, r'key\s+= "github/repositories/terraform.tfstate"')
                 self.assertRegex(config, r'passphrase\s+= var.shared_state_passphrase')
                 self.assertRegex(config, r'state\s*\{[^}]*enforced\s+= true')
+
+    def test_github_environment_saves_the_same_plan_without_invoking_op(self):
+        values = {"R2_STATE_ACCESS_KEY_ID": "fixture-state-key", "R2_STATE_SECRET_ACCESS_KEY": "fixture-state-secret",
+                  "TOFU_STATE_PASSPHRASE": "fixture-state-passphrase", "CLOUDFLARE_API_TOKEN": "private-zone-token"}
+        original, _ = self.plan("example-zone")
+        role = ENVIRONMENTS["tofu-plan"]
+        with patch.dict(role["vars"], OPENTOFU_CREDENTIAL_SOURCE="github-environment"), \
+                patch.dict(role["secrets"], OPENTOFU_CREDENTIALS=json.dumps(values)):
+            direct, _ = self.plan("example-zone")
+        self.assertFalse(direct.log("op"))
+        plan = "example-zone-plan-1/plan.tfplan"
+        self.assertEqual((original.artifacts / plan).read_bytes(), (direct.artifacts / plan).read_bytes())
+        for path in [direct.root / "summary.md", *direct.artifacts.rglob("*")]:
+            if path.is_file():
+                for value in values.values():
+                    self.assertNotIn(value.encode(), path.read_bytes())
+
+    def test_both_sources_apply_the_saved_plan_privately(self):
+        harness, _ = self.plan("example-zone")
+        ci = ROOT / ".github/ci"
+        values = {"R2_STATE_ACCESS_KEY_ID": "fixture-state-key", "R2_STATE_SECRET_ACCESS_KEY": "fixture-state-secret",
+                  "TOFU_STATE_PASSPHRASE": "fixture-state-passphrase", "CLOUDFLARE_API_TOKEN": "fixture-cloudflare-token"}
+        for source in ("onepassword-service-account", "github-environment"):
+            with self.subTest(source=source):
+                folder = harness.root / source
+                shutil.copytree(harness.artifacts / "example-zone-plan-1", folder)
+                summary = harness.root / f"{source}.md"
+                env = {**SHARED, "PATH": f"{ROOT}/tests/fakes:{os.environ['PATH']}", "FAKE_LOGS": str(harness.root),
+                       "FAKE_TOFU_PLANS": str(harness.root / "plans.json"), "STACK_ID": "example-zone",
+                       "STACK_ROOT": str(CLIENT / ZONE_ROOT), "TF_VAR_cloudflare_zone_id": ZONE,
+                       "CREDENTIAL_PROFILE": "cloudflare-zone", "CREDENTIAL_SOURCE": source,
+                       "OP_ENVIRONMENT_ID": "deploy", "OP_SERVICE_ACCOUNT_TOKEN": "fixture-deploy-token",
+                       "OPENTOFU_CREDENTIALS": json.dumps(values), "APPLY_DIR": str(folder), "GITHUB_SHA": MAIN,
+                       "PLAN_RUN_ID": "7001", "PLAN_ARTIFACT_ID": "901", "GITHUB_STEP_SUMMARY": str(summary)}
+                result = subprocess.run(["bash", ci / "with-stack-credentials.sh", "write", "bash",
+                                         ci / "apply-stack.sh"], env=env, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(harness.log("tofu")[-1]["command"], "apply")
+                self.assertFalse(folder.exists())
+                self.assertIn("Applied reviewed run 7001", summary.read_text())
+                for value in values.values():
+                    self.assertNotIn(value, result.stdout + result.stderr + summary.read_text())
 
     def test_one_stack_can_be_selected(self):
         harness, outputs = self.plan("example-website")

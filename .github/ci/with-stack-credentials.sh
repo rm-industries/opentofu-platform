@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Load one role's credentials from its 1Password Environment, then run the command.
+# Load one role's credentials from the selected source, then run the command.
 # Usage: with-stack-credentials.sh read|write command [args...]
 set -euo pipefail
 
@@ -11,13 +11,15 @@ fail() {
 require() {
   local name
   for name in "$@"; do
-    [[ -n "${!name:-}" ]] || fail "Missing $name. Check the 1Password Environment and the GitHub environment."
+    [[ -n "${!name:-}" ]] || fail "Missing $name. Check the selected credential source and GitHub environment."
   done
 }
 
-if [[ "${CREDENTIAL_SOURCE:-}" != onepassword-service-account ]]; then
-  fail 'OpenTofu operations require a scoped 1Password service account.'
-fi
+case "${CREDENTIAL_SOURCE:-}" in
+  onepassword-service-account) unset OPENTOFU_CREDENTIALS ;;
+  github-environment) unset OP_SERVICE_ACCOUNT_TOKEN ;;
+  *) fail 'Unsupported credential source.' ;;
+esac
 
 loaded=false
 stage=${1:-}
@@ -57,13 +59,11 @@ else
 fi
 
 if [[ "$loaded" == false ]]; then
-  require OP_SERVICE_ACCOUNT_TOKEN OP_ENVIRONMENT_ID
   unset "${environment_values[@]}" "${derived_values[@]}"
-  case "$profile" in
-    cloudflare-zone|github-repositories|website-hosting) ;;
-    *) exec python3 -I "$(dirname "$0")/provider_credentials.py" "$0" "$@" ;;
-  esac
-  exec op run --environment "$OP_ENVIRONMENT_ID" -- bash "$0" loaded "$@"
+  if [[ "$CREDENTIAL_SOURCE" == onepassword-service-account ]]; then
+    require OP_SERVICE_ACCOUNT_TOKEN OP_ENVIRONMENT_ID
+  fi
+  exec python3 -I "$(dirname "$0")/provider_credentials.py" "$0" "$@"
 fi
 shift
 unset OP_SERVICE_ACCOUNT_TOKEN GH_TOKEN GITHUB_TOKEN

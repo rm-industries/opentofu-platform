@@ -40,6 +40,11 @@ elif command == "plan":
     saved = next(argument.split("=", 1)[1] for argument in arguments if argument.startswith("-out="))
     data = base64.b64encode(json.dumps(plan).encode()).decode()
     Path(saved).write_text(json.dumps({"encryption_version": "v0", "encrypted_data": data}))
+elif command == "apply":
+    if os.environ.get("CLOUDFLARE_API_TOKEN") != "fixture-cloudflare-token":
+        sys.exit("fake tofu: missing deployment token")
+    if json.loads(base64.b64decode(json.loads(Path(arguments[-1]).read_text())["encrypted_data"])) != plan:
+        sys.exit("fake tofu: wrong saved plan")
 elif command == "show":
     saved = json.loads(Path(arguments[-1]).read_text())
     shown = json.loads(base64.b64decode(saved["encrypted_data"]))

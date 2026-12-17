@@ -145,7 +145,7 @@ print(values[0] if values else "")
   done
 fi
 
-# The loader accepts only a 1Password source. A local run is one: op run loads the same Environment CI reads.
+# Local planning always uses the operator's 1Password session.
 export R2_STATE_REGION="${R2_STATE_REGION:-auto}"
 # CI's loader receives only the loaded Environment's values.
 unset OP_SERVICE_ACCOUNT_TOKEN B2_STATE_ACCESS_KEY_ID B2_STATE_SECRET_ACCESS_KEY \

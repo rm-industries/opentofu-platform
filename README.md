@@ -113,12 +113,14 @@ The **Sample client** check runs the workflows in `tests/workflow_harness.py`, n
 
 Every workflow declares one optional secret, `OP_SERVICE_ACCOUNT_TOKEN`, the 1Password service-account token. Pass it explicitly as in the example: `secrets: inherit` doesn't cross organizations. The bootstrap stores the token as an environment secret on `tofu-plan` and `tofu-apply`, and a job that uses an environment reads that environment's secret ahead of the one the caller passes, so each job gets its own role's token.
 
+For direct GitHub credentials, set `OPENTOFU_CREDENTIAL_SOURCE=github-environment` and create an environment secret named `OPENTOFU_CREDENTIALS` separately in each plan and apply environment. Use a JSON object of string values keyed by the same names as the 1Password Environment. Include the backend access key ID and secret access key, `TOFU_STATE_PASSPHRASE`, and the profile’s provider inputs (the source names for custom mappings). For example, a zone on R2 needs `R2_STATE_ACCESS_KEY_ID`, `R2_STATE_SECRET_ACCESS_KEY`, `TOFU_STATE_PASSPHRASE` and `CLOUDFLARE_API_TOKEN`. Keep this secret scoped to the environment. No caller change or 1Password token is needed. Missing values fail without trying another source. Local plans still use 1Password.
+
 The jobs that hold credentials run in the caller's `tofu-plan` and `tofu-apply` GitHub environments and read these variables from them:
 
 | Variable | Meaning |
 | --- | --- |
-| `OPENTOFU_CREDENTIAL_SOURCE` | `onepassword-service-account`. Nothing else is accepted. |
-| `OP_ENVIRONMENT_ID` | The role's 1Password Environment. |
+| `OPENTOFU_CREDENTIAL_SOURCE` | `onepassword-service-account` or `github-environment`. |
+| `OP_ENVIRONMENT_ID` | The role's 1Password Environment, only for the 1Password source. |
 | `R2_STATE_ENDPOINT`, `R2_STATE_REGION` | The R2 state bucket's endpoint, and `auto`. |
 | `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_ZONE_ID` | The Cloudflare account and zone. |
 | `ORGANIZATION_BILLING_EMAIL` | The organization's billing email, passed only to the `github-organization` stack. |

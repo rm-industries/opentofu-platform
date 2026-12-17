@@ -18,6 +18,7 @@ for name in R2_STATE_ACCESS_KEY_ID R2_STATE_SECRET_ACCESS_KEY TOFU_STATE_PASSPHR
             GH_TOKEN GITHUB_TOKEN; do
   [[ -z "${!name:-}" ]] || exit 91
 done
+if [[ "$OMIT" == locked ]]; then echo private-error >&2; exec sleep 3; fi
 shift 4
 role=${EXPECTED_ENVIRONMENT#ex-ci-}
 pem() { printf -- "-----BEGIN %s-----%s-----END %s-----" "PRIVATE KEY" "$1" "PRIVATE KEY"; }
@@ -35,7 +36,7 @@ exec "$@"
 
 # The command stands in for OpenTofu and prints only names and non-secret fixture values.
 PROBE = r'''
-for name in B2_STATE_ACCESS_KEY_ID B2_STATE_SECRET_ACCESS_KEY EXAMPLE_TOKEN SERVICE_TOKEN PRIVATE_DEPLOY_TOKEN TF_CLI_ARGS OP_SERVICE_ACCOUNT_TOKEN GH_TOKEN GITHUB_TOKEN AWS_SESSION_TOKEN R2_STATE_ACCESS_KEY_ID \
+for name in OPENTOFU_CREDENTIALS B2_STATE_ACCESS_KEY_ID B2_STATE_SECRET_ACCESS_KEY EXAMPLE_TOKEN SERVICE_TOKEN PRIVATE_DEPLOY_TOKEN TF_CLI_ARGS OP_SERVICE_ACCOUNT_TOKEN GH_TOKEN GITHUB_TOKEN AWS_SESSION_TOKEN R2_STATE_ACCESS_KEY_ID \
             R2_STATE_SECRET_ACCESS_KEY TOFU_STATE_PASSPHRASE GITHUB_APP_ID GITHUB_APP_INSTALLATION_ID \
             GITHUB_APP_PRIVATE_KEY_PEM CLOUDFLARE_API_TOKEN TF_VAR_cloudflare_zone_id TF_VAR_cloudflare_account_id \
             TF_VAR_github_app_id TF_VAR_github_app_installation_id TF_VAR_github_app_private_key \
@@ -111,6 +112,30 @@ class StackCredentialsTest(unittest.TestCase):
         result, seen = self.mapped()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(seen, {**STATE, "EXAMPLE_TOKEN": "service-plan"})
+
+    def test_github_environment_supplies_only_mapped_inputs(self):
+        values = {"SERVICE_TOKEN": "service-plan", "R2_STATE_ACCESS_KEY_ID": "state-key",
+                  "R2_STATE_SECRET_ACCESS_KEY": "state-secret", "TOFU_STATE_PASSPHRASE": "fixture-passphrase",
+                  "TF_CLI_ARGS": "forbidden", "PRIVATE_DEPLOY_TOKEN": "forbidden"}
+        result, seen = self.mapped(CREDENTIAL_SOURCE="github-environment",
+                                   OPENTOFU_CREDENTIALS=json.dumps(values))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(seen, {**STATE, "EXAMPLE_TOKEN": "service-plan"})
+
+    def test_locked_service_account_times_out_without_exposing_cli_errors(self):
+        result, seen = self.load("cloudflare-zone", "read", OMIT="locked", OP_LOAD_TIMEOUT="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(seen, {})
+        self.assertIn("timed out", result.stderr)
+        self.assertNotIn("private-error", result.stderr)
+
+    def test_missing_github_values_never_use_op_or_inherited_secrets(self):
+        for secret in (None, "private-invalid", '{"SERVICE_TOKEN":"private-token"}', '["private"]'):
+            result, seen = self.mapped(CREDENTIAL_SOURCE="github-environment", OPENTOFU_CREDENTIALS=secret,
+                                       SERVICE_TOKEN="inherited")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(seen, {})
+            self.assertNotIn("private", result.stderr)
 
     def test_mapped_provider_with_b2_state(self):
         endpoint = "https://s3.example.com"
@@ -261,7 +286,7 @@ class StackCredentialsTest(unittest.TestCase):
                 self.assertEqual(seen, {})
                 self.assertIn("R2_STATE_REGION", result.stderr)
 
-    def test_only_the_service_account_source_roles_and_profiles_are_accepted(self):
+    def test_rejects_unknown_sources_roles_and_profiles(self):
         for profile, role, source in (
             ("cloudflare-zone", "read", "github"),
             ("cloudflare-zone", "read", None),
