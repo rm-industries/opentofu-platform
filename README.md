@@ -345,6 +345,25 @@ Keep the existing secret and encryption configuration. No state migration is nee
 This is the only supported alias. Both destinations and the state secret are
 reserved and cannot be used in provider mappings.
 
+For the `github-repositories` stack using the built-in profile of the same name,
+add this optional top-level field to `opentofu-client.json` in a policy PR.
+
+```json
+{
+  "github_repository_variables": {
+    "TF_VAR_first_service_token": "FIRST_SERVICE_TOKEN",
+    "TF_VAR_second_service_token": "SECOND_SERVICE_TOKEN"
+  }
+}
+```
+
+Each destination must be a Terraform variable distinct from the platform's App,
+billing, Cloudflare and state inputs. Use credential source names allowed for custom
+profiles, excluding the built-in Cloudflare token. Both bindings must exist in each
+selected store, including the local plan Environment. Use role-scoped values and
+declare the Terraform inputs sensitive. App authentication and policy stay in place.
+The organization stack receives neither binding.
+
 Optional policy presets in `opentofu-client.json` add restrictions to any number of
 profiles. Land policy edits separately from stack changes. For example, add these keys
 alongside `credential_profiles` to restrict tokens and elevate visibility changes.

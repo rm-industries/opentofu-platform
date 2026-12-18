@@ -15,6 +15,10 @@ if os.environ.get("CREDENTIAL_PROFILE") == "example" and "FAKE_LOGS" not in os.e
     os.environ["FAKE_LOGS"] = os.environ["HOME"]
     os.environ["FAKE_TOFU_PLANS"] = str(Path.home() / "plans.json")
 
+if (os.environ.get("CREDENTIAL_PROFILE") == "github-repositories"
+        and "FAKE_LOGS" not in os.environ and "GITHUB_STEP_SUMMARY" not in os.environ):
+    os.environ["FAKE_LOGS"] = os.environ["HOME"]
+
 arguments = sys.argv[1:]
 if not arguments or not arguments[0].startswith("-chdir="):
     sys.exit("fake tofu: expected -chdir")
@@ -41,6 +45,12 @@ matches = [root for root in plans if stack.as_posix().endswith("/" + root)]
 if len(matches) != 1:
     sys.exit(f"fake tofu: no fixture plan for {stack}")
 plan = plans[matches[0]]
+if plan.get("_check_repository_inputs") and (
+    os.environ.get("TF_VAR_first") != "first-plan" or os.environ.get("TF_VAR_second") != "second-plan"
+    or os.environ.get("TF_VAR_github_app_private_key", "").splitlines()[1:2] != ["Zml4dHVyZQ=="]
+    or {"FIRST_TOKEN", "SECOND_TOKEN"} & os.environ.keys()
+):
+    sys.exit("fake tofu: incorrect repository inputs")
 applied = logs / (stack.name + ".applied")
 if stack.name == "widgets" and os.environ.get("EXAMPLE_TOKEN") != "fixture-cloudflare-token":
     sys.exit("fake tofu: missing widget credential")

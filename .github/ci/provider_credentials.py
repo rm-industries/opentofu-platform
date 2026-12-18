@@ -66,6 +66,26 @@ def trusted_metadata(settings):
     return metadata
 
 
+def credential_mapping(settings, stack):
+    if stack == "github-repositories" and "repository_variables" in settings:
+        app = ("GITHUB_APP_ID", "GITHUB_APP_INSTALLATION_ID", "GITHUB_APP_PRIVATE_KEY_PEM")
+        return {**settings["repository_variables"], **{key: key for key in app}}
+    return settings.get("variables")
+
+
+def repository_keys(profiles):
+    # A shared Environment can supply repository secrets to other built-ins.
+    bindings = profiles["github-repositories"].get("repository_variables", {})
+    return (*bindings, *bindings.values())
+
+
+def preset_command(profiles, *command):
+    keys = repository_keys(profiles)
+    if not keys:
+        return command
+    return ("env", *(arg for key in keys for arg in ("-u", key)), *command)
+
+
 def run(wrapper, *args):
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from stacks import load_profiles
@@ -73,13 +93,16 @@ def run(wrapper, *args):
     profile = os.environ.get("CREDENTIAL_PROFILE")
     github = os.environ["CREDENTIAL_SOURCE"] == "github-environment"
     try:
-        settings = load_profiles()[profile]
-        variables = settings.get("variables")
+        profiles = load_profiles()
+        settings = profiles[profile]
+        variables = credential_mapping(settings, os.environ["STACK_ID"])
     except (KeyError, ValueError, OSError):
         sys.exit("Invalid credential profile.")
     if variables is None:
         if not github:
-            onepassword("preset", wrapper, *args)
+            onepassword("preset", *preset_command(profiles, "bash", wrapper, "loaded", *args))
+        for key in repository_keys(profiles):
+            os.environ.pop(key, None)
         values = github_values()
         keys = ["CLOUDFLARE_API_TOKEN", "GITHUB_APP_ID", "GITHUB_APP_INSTALLATION_ID",
                 "GITHUB_APP_PRIVATE_KEY_PEM"]
@@ -92,12 +115,13 @@ def run(wrapper, *args):
     onepassword(json.dumps(metadata), json.dumps(variables), wrapper, *args)
 
 
-def local(profile, environment, ready, *command):
+def local(profile, stack, environment, ready, *command):
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from stacks import load_profiles
 
-    settings = load_profiles()[profile]
-    mapping = settings.get("variables")
+    profiles = load_profiles()
+    settings = profiles[profile]
+    mapping = credential_mapping(settings, stack)
     command = (*command, "mapped" if mapping is not None else "loaded")
     if mapping is not None:
         for source in mapping.values():
@@ -106,6 +130,8 @@ def local(profile, environment, ready, *command):
         metadata["LOCAL_PLAN_STAGE"] = os.environ["LOCAL_PLAN_STAGE"]
         command = (sys.executable, "-I", "-S", str(Path(__file__).resolve()), "local-loaded", ready,
                    json.dumps(metadata), json.dumps(mapping), *command)
+    else:
+        command = preset_command(profiles, *command)
     os.execvp("op", ["op", "run", "--environment", environment, "--", *command])
 
 
@@ -137,7 +163,7 @@ if __name__ == "__main__":
     elif sys.argv[1] == "loaded":
         print("opentofu-credentials-loaded", file=sys.stderr, flush=True)
         if sys.argv[2] == "preset":
-            os.execvp("bash", ["bash", sys.argv[3], "loaded", *sys.argv[4:]])
+            os.execvp(sys.argv[3], sys.argv[3:])
         execute(json.loads(sys.argv[2]), json.loads(sys.argv[3]), os.environ, sys.argv[4], sys.argv[5:])
     else:
         run(*sys.argv[1:])
