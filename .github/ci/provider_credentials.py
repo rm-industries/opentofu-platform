@@ -55,12 +55,14 @@ def onepassword(*command):
         sys.exit(process.wait())
 
 
-def mapped_metadata(settings, *extra):
-    for source in settings["variables"].values():
-        os.environ.pop(source, None)
-    metadata = {key: os.environ[key] for key in (*WORKFLOW, *extra) if key in os.environ}
+def trusted_metadata(settings):
+    metadata = {key: os.environ[key] for key in WORKFLOW if key in os.environ}
     if "state_passphrase_alias" in settings:
         metadata["STATE_PASSPHRASE_ALIAS"] = settings["state_passphrase_alias"]
+    for key in settings.get("inputs", []):
+        if not os.environ.get(key):
+            sys.exit(f"Missing required profile input: {key}")
+        metadata[key] = os.environ[key]
     return metadata
 
 
@@ -82,7 +84,9 @@ def run(wrapper, *args):
         keys = ["CLOUDFLARE_API_TOKEN", "GITHUB_APP_ID", "GITHUB_APP_INSTALLATION_ID",
                 "GITHUB_APP_PRIVATE_KEY_PEM"]
         execute(os.environ, {}, values, wrapper, args, keys)
-    metadata = mapped_metadata(settings)
+    for source in variables.values():
+        os.environ.pop(source, None)
+    metadata = trusted_metadata(settings)
     if github:
         execute(metadata, variables, github_values(), wrapper, args)
     onepassword(json.dumps(metadata), json.dumps(variables), wrapper, *args)
@@ -96,7 +100,10 @@ def local(profile, environment, ready, *command):
     mapping = settings.get("variables")
     command = (*command, "mapped" if mapping is not None else "loaded")
     if mapping is not None:
-        metadata = mapped_metadata(settings, "LOCAL_PLAN_STAGE")
+        for source in mapping.values():
+            os.environ.pop(source, None)
+        metadata = trusted_metadata(settings)
+        metadata["LOCAL_PLAN_STAGE"] = os.environ["LOCAL_PLAN_STAGE"]
         command = (sys.executable, "-I", "-S", str(Path(__file__).resolve()), "local-loaded", ready,
                    json.dumps(metadata), json.dumps(mapping), *command)
     os.execvp("op", ["op", "run", "--environment", environment, "--", *command])

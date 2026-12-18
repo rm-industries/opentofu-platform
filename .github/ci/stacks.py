@@ -40,7 +40,7 @@ def load_profiles():
         raise RegistrationError("Expected a credential_profiles object.")
     for name, settings in custom.items():
         if (name in profiles or not re.fullmatch(ID, name) or not isinstance(settings, dict)
-                or set(settings) - {"state_passphrase_alias"} != {"plan_environment", "apply_environment", "variables"}
+                or set(settings) - {"inputs", "state_passphrase_alias"} != {"plan_environment", "apply_environment", "variables"}
                 or not all(isinstance(settings[key], str) and re.fullmatch(ID, settings[key])
                            for key in ("plan_environment", "apply_environment"))
                 or ("state_passphrase_alias" in settings and settings["state_passphrase_alias"] != "TF_VAR_state_passphrase")
@@ -53,6 +53,12 @@ def load_profiles():
                     and destination not in {"TF_VAR_shared_state_passphrase", "TF_VAR_state_passphrase"})
             ):
                 raise RegistrationError("Invalid provider credential variable.")
+        inputs = settings.get("inputs", [])
+        if not isinstance(inputs, list) or any(
+            key not in ("TF_VAR_cloudflare_zone_id", "TF_VAR_cloudflare_account_id")
+            or key in settings["variables"] for key in inputs
+        ):
+            raise RegistrationError("Invalid or conflicting trusted profile input.")
         profiles[name] = settings
     if ({p["plan_environment"] for p in profiles.values()}
             & {p["apply_environment"] for p in profiles.values()}):
@@ -150,10 +156,11 @@ def validate_bindings(stacks):
             seen[value] = name
 
 
-def load_stacks():
+def load_stacks(profiles=None):
     repository = client_root()
     registry = json.loads((repository / "opentofu-stacks.json").read_text())
-    profiles = load_profiles()
+    if profiles is None:
+        profiles = load_profiles()
     default = default_profile(profiles)
     stacks = {name: stack_entry(name, entry, profiles, repository, default) for name, entry in registry.items()}
     if default:
@@ -167,7 +174,8 @@ def main():
     args = parser.parse_args()
     stack_id = args.stack_id
     try:
-        stacks = load_stacks()
+        profiles = load_profiles()
+        stacks = load_stacks(profiles)
     except RegistrationError as error:
         parser.exit(1, f"{error}\n")
     except (KeyError, OSError, TypeError, ValueError):
@@ -178,6 +186,9 @@ def main():
     matrix = {"include": [selected] if selected else list(stacks.values())}
     # An empty registry selects no stacks. Workflows skip the matrix when the count is 0.
     outputs = {**selected, "matrix": json.dumps(matrix), "count": len(matrix["include"])}
+    if selected:
+        inputs = profiles[selected["credential_profile"]].get("inputs", [])
+        outputs["profile_inputs"] = " ".join(inputs)
     with Path(os.environ["GITHUB_OUTPUT"]).open("a") as output:
         for name, value in outputs.items():
             print(f"{name}={value}", file=output)

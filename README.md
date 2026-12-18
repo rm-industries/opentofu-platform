@@ -371,6 +371,13 @@ Each mapping key is a destination and its value names a required source. Use upp
 credential names ending in `_TOKEN`, `_KEY`, `_SECRET`, `_PASSWORD`, `_ID`, `_PEM` or
 `_PASSPHRASE`, outside reserved control and state namespaces. Destinations can also be
 `TF_VAR_<identifier>` except the state passphrase. Credential mappings supply inputs only.
+For required non-secret inputs, add e.g. `"inputs": ["TF_VAR_cloudflare_zone_id"]`
+alongside `variables`. Only `TF_VAR_cloudflare_zone_id` and `TF_VAR_cloudflare_account_id`
+are supported. Set `CLOUDFLARE_ZONE_ID` or `CLOUDFLARE_ACCOUNT_ID` in each role’s GitHub
+environment. Local plans use exported `TF_VAR_` values first, then the plan environment.
+Missing or empty inputs and conflicts with credential destinations fail before OpenTofu runs.
+Land binding changes separately from stack changes under the policy-first rule.
+
 Custom profiles use generic change summaries and require explicit opt-in for deletes and replacements.
 
 ### Non-production website

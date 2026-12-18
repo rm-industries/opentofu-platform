@@ -553,6 +553,7 @@ class SampleClientRegistrationTest(SampleClientPullRequest):
         settings["profile_policies"] = {"widgets": "small"}
         settings["credential_profiles"] = {"widgets": {
             "plan_environment": self.plan_environment, "apply_environment": self.apply_environment,
+            "inputs": ["TF_VAR_cloudflare_zone_id"],
             "variables": {"EXAMPLE_TOKEN": "CLOUDFLARE_API_TOKEN"},
         }}
         config.write_text(json.dumps(settings))
@@ -579,6 +580,8 @@ class SampleClientRegistrationTest(SampleClientPullRequest):
         with patch.dict(FIXTURE_PLANS, {"stacks/widgets": lambda: plan}):
             harness = self.preview()
         body = unescape(harness.log("gh")[0][4])
+        self.assertEqual({row["zone_id"] for row in harness.log("tofu")
+                          if row["stack"].endswith("/widgets") and row["command"] == "plan"}, {ZONE})
         self.assertIn("#### widgets · changes", body)
         self.assertIn('**Create** <code>"example_widget.main"</code>', body)
         self.assertEqual({entry["environment"] for entry in harness.log("op")},
@@ -657,6 +660,8 @@ class SampleClientRegistrationTest(SampleClientPullRequest):
         main.call(CALLERS / "opentofu-apply.yml", "apply", inputs=inputs)
         self.assertEqual([row["command"] for row in main.log("tofu") if row["command"] in ("plan", "apply")],
                          ["plan", "apply", "plan"])
+        self.assertEqual([row["zone_id"] for row in main.log("tofu") if row["command"] in ("plan", "apply")],
+                         [ZONE, ZONE, ZONE])
         for name in (self.plan_environment, self.apply_environment):
             role = main.environments[name]
             self.assertIn({"environment": role["vars"]["OP_ENVIRONMENT_ID"],
@@ -677,7 +682,7 @@ class IsolatedB2RegistrationTest(SampleClientRegistrationTest):
         for name in (self.plan_environment, self.apply_environment):
             harness.environments[name] = {
                 "vars": {"B2_STATE_ENDPOINT": "https://s3.example.com", "B2_STATE_REGION": "us-west-004",
-                         "OP_ENVIRONMENT_ID": name, "OPENTOFU_CREDENTIAL_SOURCE": "onepassword-service-account"},
+                         "CLOUDFLARE_ZONE_ID": ZONE, "OP_ENVIRONMENT_ID": name, "OPENTOFU_CREDENTIAL_SOURCE": "onepassword-service-account"},
                 "secrets": {"OP_SERVICE_ACCOUNT_TOKEN": "fixture-" + name},
             }
         return harness

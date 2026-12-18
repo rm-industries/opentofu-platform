@@ -163,6 +163,7 @@ class PlanVariablesTest(LocalPlanHarness):
         data = json.loads(config.read_text())
         data["credential_profiles"] = {"example": {
             "plan_environment": "example-plan", "apply_environment": "example-apply",
+            "inputs": ["TF_VAR_cloudflare_zone_id"],
             "variables": {"EXAMPLE_TOKEN": "SERVICE_TOKEN"}, **settings,
         }}
         config.write_text(json.dumps(data))
@@ -178,10 +179,11 @@ class PlanVariablesTest(LocalPlanHarness):
             with self.subTest(variables=variables):
                 result = self.run_plan(
                     STACK, ENVIRONMENT, **dict.fromkeys(EXPORTED),
-                    **self.github_environment(variables, "example-plan"),
+                    **self.github_environment({**variables, "CLOUDFLARE_ZONE_ID": ZONE}, "example-plan"),
                     FAKE_OP_EXTRA=json.dumps({"SERVICE_TOKEN": "fixture-plan-token", "DEPLOY_TOKEN": "private"}))
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertTrue(self.plans()[-1]["state_alias"])
+                self.assertEqual(self.plans()[-1]["zone_id"], ZONE)
                 self.assertEqual(self.plans()[-1]["state_endpoint"], next(iter(variables.values())))
                 self.assertIn("**Create**", result.stdout)
                 for secret in (*SECRETS, "fixture-plan-token"):

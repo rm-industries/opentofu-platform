@@ -110,6 +110,11 @@ credential_profile=$(sed -n 's/^credential_profile=//p' "$private_dir/stack")
 # The plan GitHub environment's non-secret variables, as NAME_HERE:NAME_ON_GITHUB.
 plan_environment=$(sed -n 's/^plan_environment=//p' "$private_dir/stack")
 plan_variables=()
+read -r -a profile_inputs <<< "$(sed -n 's/^profile_inputs=//p' "$private_dir/stack")"
+for name in "${profile_inputs[@]}"; do
+  variable=${name#TF_VAR_}
+  plan_variables+=("$name:${variable^^}")
+done
 case "$credential_profile" in
   website-hosting) plan_variables+=(TF_VAR_cloudflare_account_id:CLOUDFLARE_ACCOUNT_ID TF_VAR_cloudflare_zone_id:CLOUDFLARE_ZONE_ID) ;;
   cloudflare-zone) plan_variables+=(TF_VAR_cloudflare_zone_id:CLOUDFLARE_ZONE_ID) ;;
@@ -152,6 +157,10 @@ print(values[0] if values else "")
     [[ -z "$value" ]] || export "${pair%%:*}=$value"
   done
 fi
+
+for name in "${profile_inputs[@]}"; do
+  [[ -n "${!name:-}" ]] || fail "Missing required profile input: $name"
+done
 
 # Local planning always uses the operator's 1Password session.
 export R2_STATE_REGION="${R2_STATE_REGION:-auto}"
