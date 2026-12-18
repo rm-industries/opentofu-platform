@@ -42,7 +42,7 @@ environment_values=(
 derived_values=(
   AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_SECURITY_TOKEN AWS_PROFILE
   AWS_SHARED_CREDENTIALS_FILE AWS_CONFIG_FILE AWS_ENDPOINT_URL AWS_ENDPOINT_URL_S3 AWS_REGION AWS_DEFAULT_REGION
-  TF_VAR_shared_state_passphrase TF_VAR_github_app_id TF_VAR_github_app_installation_id TF_VAR_github_app_private_key
+  TF_VAR_state_passphrase TF_VAR_shared_state_passphrase TF_VAR_github_app_id TF_VAR_github_app_installation_id TF_VAR_github_app_private_key
   GH_TOKEN GITHUB_TOKEN
 )
 
@@ -79,6 +79,12 @@ else
   export AWS_ACCESS_KEY_ID="$R2_STATE_ACCESS_KEY_ID" AWS_SECRET_ACCESS_KEY="$R2_STATE_SECRET_ACCESS_KEY"
 fi
 export TF_VAR_shared_state_passphrase="$TOFU_STATE_PASSPHRASE"
+
+unset TF_VAR_state_passphrase
+if [[ "$stage" == mapped && "${STATE_PASSPHRASE_ALIAS:-}" == TF_VAR_state_passphrase ]]; then
+  export TF_VAR_state_passphrase="$TOFU_STATE_PASSPHRASE"
+fi
+unset STATE_PASSPHRASE_ALIAS
 
 load_github_app() {
   require GITHUB_APP_ID GITHUB_APP_INSTALLATION_ID GITHUB_APP_PRIVATE_KEY_PEM

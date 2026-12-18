@@ -55,6 +55,15 @@ def onepassword(*command):
         sys.exit(process.wait())
 
 
+def mapped_metadata(settings, *extra):
+    for source in settings["variables"].values():
+        os.environ.pop(source, None)
+    metadata = {key: os.environ[key] for key in (*WORKFLOW, *extra) if key in os.environ}
+    if "state_passphrase_alias" in settings:
+        metadata["STATE_PASSPHRASE_ALIAS"] = settings["state_passphrase_alias"]
+    return metadata
+
+
 def run(wrapper, *args):
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from stacks import load_profiles
@@ -62,7 +71,8 @@ def run(wrapper, *args):
     profile = os.environ.get("CREDENTIAL_PROFILE")
     github = os.environ["CREDENTIAL_SOURCE"] == "github-environment"
     try:
-        variables = load_profiles()[profile].get("variables")
+        settings = load_profiles()[profile]
+        variables = settings.get("variables")
     except (KeyError, ValueError, OSError):
         sys.exit("Invalid credential profile.")
     if variables is None:
@@ -72,9 +82,7 @@ def run(wrapper, *args):
         keys = ["CLOUDFLARE_API_TOKEN", "GITHUB_APP_ID", "GITHUB_APP_INSTALLATION_ID",
                 "GITHUB_APP_PRIVATE_KEY_PEM"]
         execute(os.environ, {}, values, wrapper, args, keys)
-    for source in variables.values():
-        os.environ.pop(source, None)
-    metadata = {key: os.environ[key] for key in WORKFLOW if key in os.environ}
+    metadata = mapped_metadata(settings)
     if github:
         execute(metadata, variables, github_values(), wrapper, args)
     onepassword(json.dumps(metadata), json.dumps(variables), wrapper, *args)
@@ -84,12 +92,11 @@ def local(profile, environment, ready, *command):
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from stacks import load_profiles
 
-    mapping = load_profiles()[profile].get("variables")
+    settings = load_profiles()[profile]
+    mapping = settings.get("variables")
     command = (*command, "mapped" if mapping is not None else "loaded")
     if mapping is not None:
-        for source in mapping.values():
-            os.environ.pop(source, None)
-        metadata = {key: os.environ[key] for key in (*WORKFLOW, "LOCAL_PLAN_STAGE") if key in os.environ}
+        metadata = mapped_metadata(settings, "LOCAL_PLAN_STAGE")
         command = (sys.executable, "-I", "-S", str(Path(__file__).resolve()), "local-loaded", ready,
                    json.dumps(metadata), json.dumps(mapping), *command)
     os.execvp("op", ["op", "run", "--environment", environment, "--", *command])
