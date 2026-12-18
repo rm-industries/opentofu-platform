@@ -52,16 +52,17 @@ def load_profiles():
         profiles["github-repositories"]["repository_variables"] = variables
     for name, settings in custom.items():
         if (name in profiles or not re.fullmatch(ID, name) or not isinstance(settings, dict)
-                or set(settings) - {"inputs"} != {"plan_environment", "apply_environment", "variables"}
+                or set(settings) - {"inputs", "state_passphrase_alias"} != {"plan_environment", "apply_environment", "variables"}
                 or not all(isinstance(settings[key], str) and re.fullmatch(ID, settings[key])
                            for key in ("plan_environment", "apply_environment"))
+                or ("state_passphrase_alias" in settings and settings["state_passphrase_alias"] != "TF_VAR_state_passphrase")
                 or not isinstance(settings["variables"], dict)):
             raise RegistrationError("Invalid credential profile or built-in override.")
         for destination, source in settings["variables"].items():
             if not provider_variable(source) or not (
                 provider_variable(destination)
                 or (re.fullmatch(r"TF_VAR_[a-zA-Z_][a-zA-Z0-9_]*", destination)
-                    and destination != "TF_VAR_shared_state_passphrase")
+                    and destination not in {"TF_VAR_shared_state_passphrase", "TF_VAR_state_passphrase"})
             ):
                 raise RegistrationError("Invalid provider credential variable.")
         inputs = settings.get("inputs", [])
@@ -89,9 +90,27 @@ def load_profiles():
     return profiles
 
 
+def valid_scope_map(value):
+    return isinstance(value, dict) and bool(value) and all(
+        key.strip() and (valid_scope_map(item) if isinstance(item, dict)
+                         else isinstance(item, str) and item.strip())
+        for key, item in value.items()
+    )
+
+
+def valid_grant(grant):
+    if not isinstance(grant, dict) or set(grant) != {"resources", "permission_groups"}:
+        return False
+    groups = grant["permission_groups"]
+    return valid_scope_map(grant["resources"]) and isinstance(groups, list) and bool(groups) and all(
+        valid_scope_map(group) and isinstance(group.get("id"), str)
+        for group in groups
+    )
+
+
 def validate_rules(rules):
     for rule, resources in rules.items():
-        if rule not in {"scope", "permissions", "elevated"} or not isinstance(resources, dict) or not resources:
+        if rule not in {"scope", "permissions", "elevated", "token_roles"} or not isinstance(resources, dict) or not resources:
             raise RegistrationError("Invalid policy rule.")
         for kind, fields in resources.items():
             if not re.fullmatch(r"[a-z][a-z0-9_]*", kind):
@@ -105,6 +124,11 @@ def validate_rules(rules):
             if not isinstance(fields, dict) or not fields:
                 raise RegistrationError("Invalid policy resource.")
             for field, allowed in fields.items():
+                if rule == "token_roles":
+                    if (not field.strip() or not isinstance(allowed, list) or not allowed
+                            or not all(valid_grant(grant) for grant in allowed)):
+                        raise RegistrationError("Invalid token role.")
+                    continue
                 if (not re.fullmatch(r"[a-z][a-z0-9_]*", field) or not isinstance(allowed, list)
                         or not allowed or not all(isinstance(v, str) and v.strip() for v in allowed)):
                     raise RegistrationError("Invalid policy attribute or allowed values.")

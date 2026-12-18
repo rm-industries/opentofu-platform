@@ -28,6 +28,7 @@ logs = Path(os.environ["FAKE_LOGS"]) if "FAKE_LOGS" in os.environ else Path(os.e
 with (logs / "tofu.log").open("a") as log:
     print(json.dumps({
         "stack": str(stack), "command": command, "state_endpoint": os.environ.get("AWS_ENDPOINT_URL_S3"),
+        "state_alias": os.environ.get("TF_VAR_state_passphrase") == "fixture-state-passphrase",
         "state_region": os.environ.get("AWS_REGION"),
         "zone_id": os.environ.get("TF_VAR_cloudflare_zone_id"),
     }), file=log)

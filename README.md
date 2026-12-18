@@ -274,6 +274,9 @@ land a separate policy PR adding this field to `opentofu-client.json`.
 ```
 
 `manual` permits reviewed dispatch only. `automatic` also permits apply on a main push.
+`push-only` permits only reviewed post-merge apply on a main push. It leaves manual
+planning available and blocks manual apply even with delete confirmation. To restrict
+one stack, set `"stacks": {"example-zone": "push-only"}` under an `automatic` default.
 Stack overrides must name registered stacks and may only restrict the default. Existing profile safeguards still apply.
 Both routes require a successful preview before an eligible approval or authorized
 self-merge. High-impact changes also require the preview-specific opt-in. Dispatch
@@ -334,6 +337,14 @@ environments within a role. Plan and apply environment names must be disjoint ac
 profiles. Built-in names are reserved. A proposed new stack can use a custom profile only
 through the trusted default.
 
+For an existing root that reads `var.state_passphrase`, add
+`"state_passphrase_alias": "TF_VAR_state_passphrase"` alongside `variables` in its
+custom credential profile. Local plans and both CI roles then supply the same
+`TOFU_STATE_PASSPHRASE` under that name and the default `TF_VAR_shared_state_passphrase`.
+Keep the existing secret and encryption configuration. No state migration is needed.
+This is the only supported alias. Both destinations and the state secret are
+reserved and cannot be used in provider mappings.
+
 Optional policy presets in `opentofu-client.json` add restrictions to any number of
 profiles. Land policy edits separately from stack changes. For example, add these keys
 alongside `credential_profiles` to restrict tokens and elevate visibility changes.
@@ -358,6 +369,29 @@ block apply even with approval. Changes to elevated fields require the matching
 `/opentofu-allow-repository-risk` confirmation on a reviewed merge. Unlisted types keep
 their usual policy. Presets cannot reuse profile names, remove built-in restrictions or
 downgrade deletes and replacements.
+
+For tokens with nested grants, add `token_roles` to the preset. Each resource type
+maps exact token names to allowed grants. For example,
+
+```json
+{
+  "token_roles": {
+    "example_token": {
+      "example-reader": [{
+        "resources": {"zone.example": "*"},
+        "permission_groups": [{"id": "read", "meta": {"scope": "zone"}}]
+      }]
+    }
+  }
+}
+```
+
+Every existing and planned token must have a listed name and nonempty `policies`.
+Each statement must have effect `allow`, the exact resource map of one grant
+(object or JSON-encoded object, including any nested keys and literal wildcards),
+and a nonempty subset of that grant's permission group objects. Group IDs and
+any scope metadata must match exactly. Unknown names or policies block apply.
+Keep account restrictions in `scope` alongside these rules.
 
 Each mapping key is a destination and its value names a required source. Use uppercase
 credential names ending in `_TOKEN`, `_KEY`, `_SECRET`, `_PASSWORD`, `_ID`, `_PEM` or

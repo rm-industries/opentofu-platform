@@ -79,3 +79,65 @@ class PolicyPresetTests(unittest.TestCase):
             os.environ["GITHUB_EVENT_NAME"] = "workflow_dispatch"
             with self.assertRaises(deployment.DeploymentError):
                 deployment.check_policy("repository-risk")
+
+    def token(self):
+        grant = {"resources": {"zone.example": "*"}, "permission_groups": [{"id": "read"}]}
+        self.rules["token_roles"] = {"example_token": {"example-reader": [grant]}}
+        return {"account_id": "example", "name": "example-reader", "policies": [
+            {"effect": "allow", "resources": json.dumps(grant["resources"]), "permission_groups": [{"id": "read"}]}
+        ]}
+
+    def test_role_accepts_encoded_scoped_grant(self):
+        self.assertEqual(self.policy(None, self.token(), actions=["create"]), "routine")
+
+    def test_every_statement_must_match_one_role_grant_on_each_side(self):
+        token = self.token()
+        for override in ({"resources": '{"zone.other":"*"}'}, {"resources": {"bucket.other": "*"}},
+                         {"resources": {"*": "*"}}, {"resources": "{"}, {"effect": "deny"},
+                         {"permission_groups": [{"id": "read"}, {"id": "write"}]},
+                         {"permission_groups": [{"id": "read", "meta": {"scope": "other"}}]},
+                         {"permission_groups": []}):
+            with self.subTest(override=override):
+                statements = token["policies"]
+                bad = dict(token, policies=statements + [dict(statements[0], **override)])
+                self.assertEqual(self.policy(None, bad, actions=["create"]), "blocked")
+                self.assertEqual(self.policy(bad, token, actions=["delete", "create"]), "blocked")
+                self.assertEqual(self.policy(bad, None, actions=["delete"]), "blocked")
+        self.assertEqual(self.policy(token, dict(token, name="other")), "blocked")
+        self.assertEqual(self.policy(token, token, unknown={"policies": [{"resources": True}]}), "blocked")
+
+    def test_invalid_role_grants_fail_registration(self):
+        for grant in ({}, {"resources": {}, "permission_groups": [{"id": "read"}]},
+                      {"resources": {"zone.example": "*"}, "permission_groups": [{"id": None}]}):
+            self.rules["token_roles"] = {"example_token": {"reader": [grant]}}
+            self.path.write_text(json.dumps(self.config))
+            with self.subTest(grant=grant), self.assertRaises(RegistrationError):
+                load_profiles()
+
+    def test_confirmations_cannot_authorize_a_foreign_token(self):
+        import deployment
+
+        token = self.token()
+        token["policies"][0]["resources"] = {"zone.other": "*"}
+        policy = self.policy(token, None, actions=["delete"])
+        for event in ("push", "workflow_dispatch"):
+            with patch("stacks.load_stacks", return_value={"sample": {"credential_profile": "example"}}), \
+                    patch.dict(os.environ, STACK_ID="sample", GITHUB_EVENT_NAME=event,
+                               ALLOW_DELETE="true", GITHUB_RUN_ATTEMPT="1"), \
+                    self.assertRaises(deployment.DeploymentError):
+                deployment.check_policy(policy)
+
+    def test_bucket_and_group_scope_must_match_together(self):
+        token = self.token()
+        grant = self.rules["token_roles"]["example_token"]["example-reader"][0]
+        grant["resources"] = {"account.example": {"bucket.example": "*"}}
+        grant["permission_groups"] = [{"id": "read", "meta": {"scope": "bucket"}}]
+        statement = token["policies"][0]
+        statement.update(grant)
+        self.assertEqual(self.policy(None, token, actions=["create"]), "routine")
+        statement["resources"] = '{"account.example":{"bucket.other":"*","bucket.example":"*"}}'
+        self.assertEqual(self.policy(None, token, actions=["create"]), "blocked")
+        statement["resources"] = '{"account.example":{"bucket.example":"other","bucket.example":"*"}}'
+        self.assertEqual(self.policy(None, token, actions=["create"]), "blocked")
+        del self.rules["token_roles"]
+        self.assertEqual(self.policy(None, token, actions=["create"]), "routine")

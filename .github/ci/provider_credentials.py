@@ -57,6 +57,8 @@ def onepassword(*command):
 
 def trusted_metadata(settings):
     metadata = {key: os.environ[key] for key in WORKFLOW if key in os.environ}
+    if "state_passphrase_alias" in settings:
+        metadata["STATE_PASSPHRASE_ALIAS"] = settings["state_passphrase_alias"]
     for key in settings.get("inputs", []):
         if not os.environ.get(key):
             sys.exit(f"Missing required profile input: {key}")
