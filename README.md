@@ -65,7 +65,7 @@ jobs:
       contents: read
       id-token: write
       pull-requests: read
-    uses: rm-industries/opentofu-platform/.github/workflows/opentofu-plan.yml@v0.7.0
+    uses: rm-industries/opentofu-platform/.github/workflows/opentofu-plan.yml@v0.8.0
     secrets:
       OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
     with:
@@ -76,7 +76,7 @@ The plan, apply and preview workflows call `opentofu-plan-stack.yml`, `opentofu-
 
 ### Pinning a tag
 
-Call every workflow at the same release tag, such as `@v0.7.0`, and upgrade all four callers together. A full 40-character commit SHA works too. Keep optional module sources on their own exact Git refs (`?ref=v0.7.0` or a full SHA). Review module changes separately from caller changes.
+Call every workflow at the same release tag, such as `@v0.8.0`, and upgrade all four callers together. A full 40-character commit SHA works too. Keep optional module sources on their own exact Git refs (`?ref=v0.7.0` or a full SHA). Review module changes separately from caller changes.
 
 Supported OpenTofu versions are `>=1.13.0, <2.0.0`. Pin one exact version in `.opentofu-version` and every root's `required_version`. Upgrade them together in a separate PR. CI exercises encrypted plans at the lower bound and at the repository pin. The generated sample uses that pin.
 
@@ -86,7 +86,7 @@ The platform's scripts always come from the commit the workflow was called at. A
 
 ### Upgrading
 
-A client upgrades by changing the tag in all four callers in one PR, for example `@v0.7.0` to `@v0.8.0`. Read the release notes first: a release can add an input, a variable or a permission the callers must grant, and the PR should make those changes too.
+A client upgrades by changing the tag in all four callers in one PR, for example `@v0.8.0` to `@v0.9.0`. Read the release notes first: a release can add an input, a variable or a permission the callers must grant, and the PR should make those changes too.
 
 What to check on the upgrade PR:
 
