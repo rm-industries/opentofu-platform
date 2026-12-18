@@ -325,18 +325,38 @@ def child(value, key, default):
 
 def marked_values(value, mask):
     """Collect scalar values so unmarked copies cannot reveal a sensitive attribute."""
-    if mask is False or value is None:
+    if value is None:
         return
     if isinstance(value, (list, dict)):
         items = enumerate(value) if isinstance(value, list) else value.items()
         for key, item in items:
-            yield from marked_values(item, True if mask is True else child(mask, key, False))
+            hidden = mask is True or key == "env_vars"
+            yield from marked_values(item, True if hidden else child(mask, key, False))
     elif concealed(mask):
         yield type(value), value
 
 
-def differences(path, old, new, before_mask, after_mask, unknown, secrets):
+def differences(path, old, new, before_mask, after_mask, unknown, secrets, environment=False):
     masks = (before_mask, after_mask, unknown)
+    if environment:
+        sides = (old, new)
+        maps = all(side is ABSENT or side is None or isinstance(side, dict) for side in sides)
+        if not maps or any(mask is True or isinstance(mask, list) for mask in masks):
+            if old != new or concealed(unknown):
+                yield f"- {code(path)}: _sensitive_"
+            return
+        for key in sorted({k for v in (old, new, unknown) if isinstance(v, dict) for k in v}):
+            left, right = child(old, key, ABSENT), child(new, key, ABSENT)
+            pending = concealed(child(unknown, key, False))
+            if left == right and not pending:
+                continue
+            status = "changed"
+            if left is ABSENT:
+                status = "added"
+            elif right is ABSENT and not pending:
+                status = "removed"
+            yield f"- {code(path + '.' + key)}: {status}"
+        return
     values = (old, new, *masks)
     containers = {type(value) for value in values if isinstance(value, (dict, list))}
     # Only descend when both sides and their masks share a shape.
@@ -351,7 +371,7 @@ def differences(path, old, new, before_mask, after_mask, unknown, secrets):
             for key in keys:
                 name = f"{path}[{key}]" if isinstance(key, int) else f"{path}.{key}" if path else key
                 yield from differences(name, child(old, key, ABSENT), child(new, key, ABSENT),
-                                       *(child(mask, key, False) for mask in masks), secrets)
+                                       *(child(mask, key, False) for mask in masks), secrets, key == "env_vars")
             return
     if type(old) is type(new) and old == new and not concealed(unknown):
         return

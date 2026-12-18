@@ -85,6 +85,20 @@ class LocalPlanHarness(unittest.TestCase):
 
 
 class LocalPlanTest(LocalPlanHarness):
+    def test_environment_values_stay_out_of_local_output(self):
+        from test_website_hosting_plan import resource
+
+        plan = creation_plan()
+        plan["resource_changes"].append(resource(
+            "render_web_service.example", ["update"],
+            {"env_vars": {"SETTING": {"value": "old-marker"}}},
+            {"env_vars": {"SETTING": {"value": "new-marker"}}},
+        ))
+        (self.folder / "plans.json").write_text(json.dumps({STACK_ROOT: plan}))
+        result = self.run_plan(STACK, ENVIRONMENT)
+        self.assertIn("SETTING", result.stdout)
+        self.assertNotIn("marker", result.stdout + result.stderr)
+
     def test_a_signed_in_plan_prints_only_the_sanitized_result(self):
         result = self.run_plan(STACK, ENVIRONMENT)
         self.assertEqual(result.returncode, 0, result.stderr)
