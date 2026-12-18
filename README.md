@@ -174,7 +174,7 @@ Fork PRs are never previewed or planned, because client repositories are public 
 
 ### Reading a generic preview
 
-For unfamiliar resource types, the PR comment shows changed attributes by path, including list positions such as `nodes[0].size`. An absent attribute differs from an explicit `null` and from a value known only after apply. A sensitivity mark on either side hides both values. Mark secrets sensitive in the configuration because reviewers can see unmarked values. Changed root outputs show their action and name only.
+For unfamiliar resource types, the PR comment shows changed attributes by path, including list positions such as `nodes[0].size`. An absent attribute differs from an explicit `null` and from a value known only after apply. A sensitivity mark on either side hides both values. For `env_vars` maps, the preview shows only variable names and whether each was added, changed or removed, even without sensitivity marks. Mark other secrets sensitive in the configuration because reviewers can see unmarked values. Changed root outputs show their action and name only.
 
 For unfamiliar resources, the renderer also hides exact copies of sensitive scalar values within the same resource change. This covers an unmarked `terraform_data.output` that echoes a sensitive `input` during updates and deletes. Mark transformed values and copies in other resources sensitive separately.
 
@@ -274,6 +274,9 @@ land a separate policy PR adding this field to `opentofu-client.json`.
 ```
 
 `manual` permits reviewed dispatch only. `automatic` also permits apply on a main push.
+`push-only` permits only reviewed post-merge apply on a main push. It leaves manual
+planning available and blocks manual apply even with delete confirmation. To restrict
+one stack, set `"stacks": {"example-zone": "push-only"}` under an `automatic` default.
 Stack overrides must name registered stacks and may only restrict the default. Existing profile safeguards still apply.
 Both routes require a successful preview before an eligible approval or authorized
 self-merge. High-impact changes also require the preview-specific opt-in. Dispatch
@@ -334,6 +337,33 @@ environments within a role. Plan and apply environment names must be disjoint ac
 profiles. Built-in names are reserved. A proposed new stack can use a custom profile only
 through the trusted default.
 
+For an existing root that reads `var.state_passphrase`, add
+`"state_passphrase_alias": "TF_VAR_state_passphrase"` alongside `variables` in its
+custom credential profile. Local plans and both CI roles then supply the same
+`TOFU_STATE_PASSPHRASE` under that name and the default `TF_VAR_shared_state_passphrase`.
+Keep the existing secret and encryption configuration. No state migration is needed.
+This is the only supported alias. Both destinations and the state secret are
+reserved and cannot be used in provider mappings.
+
+For the `github-repositories` stack using the built-in profile of the same name,
+add this optional top-level field to `opentofu-client.json` in a policy PR.
+
+```json
+{
+  "github_repository_variables": {
+    "TF_VAR_first_service_token": "FIRST_SERVICE_TOKEN",
+    "TF_VAR_second_service_token": "SECOND_SERVICE_TOKEN"
+  }
+}
+```
+
+Each destination must be a Terraform variable distinct from the platform's App,
+billing, Cloudflare and state inputs. Use credential source names allowed for custom
+profiles, excluding the built-in Cloudflare token. Both bindings must exist in each
+selected store, including the local plan Environment. Use role-scoped values and
+declare the Terraform inputs sensitive. App authentication and policy stay in place.
+The organization stack receives neither binding.
+
 Optional policy presets in `opentofu-client.json` add restrictions to any number of
 profiles. Land policy edits separately from stack changes. For example, add these keys
 alongside `credential_profiles` to restrict tokens and elevate visibility changes.
@@ -359,10 +389,48 @@ block apply even with approval. Changes to elevated fields require the matching
 their usual policy. Presets cannot reuse profile names, remove built-in restrictions or
 downgrade deletes and replacements.
 
+Three optional preset keys accept nonempty lists of exact strings. For example,
+`"allowed_types": ["example_identity_provider"]` restricts the stack to one type.
+`"allowed_addresses": ["example_identity_provider.main"]` restricts it to one
+full resource address. Both lists apply when present, including to unchanged
+resources in the plan. Independently, `"prevent_destroy": ["example_bucket.state"]`
+blocks deletion and replacement of that address even with confirmation. Use full
+module paths and instance keys where applicable. There is no wildcard matching.
+
+For tokens with nested grants, add `token_roles` to the preset. Each resource type
+maps exact token names to allowed grants. For example,
+
+```json
+{
+  "token_roles": {
+    "example_token": {
+      "example-reader": [{
+        "resources": {"zone.example": "*"},
+        "permission_groups": [{"id": "read", "meta": {"scope": "zone"}}]
+      }]
+    }
+  }
+}
+```
+
+Every existing and planned token must have a listed name and nonempty `policies`.
+Each statement must have effect `allow`, the exact resource map of one grant
+(object or JSON-encoded object, including any nested keys and literal wildcards),
+and a nonempty subset of that grant's permission group objects. Group IDs and
+any scope metadata must match exactly. Unknown names or policies block apply.
+Keep account restrictions in `scope` alongside these rules.
+
 Each mapping key is a destination and its value names a required source. Use uppercase
 credential names ending in `_TOKEN`, `_KEY`, `_SECRET`, `_PASSWORD`, `_ID`, `_PEM` or
 `_PASSPHRASE`, outside reserved control and state namespaces. Destinations can also be
 `TF_VAR_<identifier>` except the state passphrase. Credential mappings supply inputs only.
+For required non-secret inputs, add e.g. `"inputs": ["TF_VAR_cloudflare_zone_id"]`
+alongside `variables`. Only `TF_VAR_cloudflare_zone_id` and `TF_VAR_cloudflare_account_id`
+are supported. Set `CLOUDFLARE_ZONE_ID` or `CLOUDFLARE_ACCOUNT_ID` in each role’s GitHub
+environment. Local plans use exported `TF_VAR_` values first, then the plan environment.
+Missing or empty inputs and conflicts with credential destinations fail before OpenTofu runs.
+Land binding changes separately from stack changes under the policy-first rule.
+
 Custom profiles use generic change summaries and require explicit opt-in for deletes and replacements.
 
 ### Non-production website

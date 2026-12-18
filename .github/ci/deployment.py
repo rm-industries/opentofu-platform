@@ -185,6 +185,11 @@ def check_policy(policy):
         return
     if policy not in settings.apply_policies:
         raise DeploymentError(settings.unsupported_apply)
+    if event == "workflow_dispatch":
+        mode = deployment_mode()
+        # Plan-only artifacts can be validated. The final mode gate still prevents apply.
+        if mode != "plan-only":
+            require_event(mode, event)
     if event == "push" or policy == "routine" and settings.manual_apply:
         return
     if not settings.manual_apply:
@@ -230,6 +235,14 @@ def fetch(destination, now=None):
     Path(destination, "receipt.json").write_text(json.dumps(receipt) + "\n")
 
 
+MODES = {
+    "plan-only": set(),
+    "manual": {"workflow_dispatch"},
+    "push-only": {"push"},
+    "automatic": {"workflow_dispatch", "push"},
+}
+
+
 def deployment_modes():
     from stacks import client_config_path
 
@@ -238,13 +251,13 @@ def deployment_modes():
     except FileNotFoundError:
         config = {}
     settings = config.get("deployment", {}) if isinstance(config, dict) else None
-    modes = ("plan-only", "manual", "automatic")
+
     if not isinstance(settings, dict) or set(settings) - {"default", "stacks"}:
         raise DeploymentError("Invalid deployment settings.")
     default = settings.get("default", "plan-only")
     overrides = settings.get("stacks", {})
-    if default not in modes or not isinstance(overrides, dict) or any(
-        mode not in modes or modes.index(mode) > modes.index(default) for mode in overrides.values()
+    if not isinstance(default, str) or default not in MODES or not isinstance(overrides, dict) or any(
+        not isinstance(mode, str) or mode not in MODES or not MODES[mode] <= MODES[default] for mode in overrides.values()
     ):
         raise DeploymentError("Stack deployment modes may only restrict the repository default.")
     if overrides:
@@ -278,7 +291,7 @@ def gate(directory):
             continue
         if policy not in ("routine", "delete", "repository-risk") or authorized != "true":
             held.append(f"{name}: plan blocked or unmatched by review")
-        elif overrides.get(name, default) == "automatic":
+        elif "push" in MODES[overrides.get(name, default)]:
             selected.append({**stack, "artifact_id": artifact})
         else:
             print(f"{name}: deployment restricted to {overrides.get(name, default)}.")
@@ -289,10 +302,17 @@ def gate(directory):
         print("matrix=" + json.dumps({"include": selected}), file=output)
 
 
-def check_mode():
+def deployment_mode():
     default, overrides = deployment_modes()
-    mode = overrides.get(os.environ["STACK_ID"], default)
-    if mode == "plan-only" or mode == "manual" and os.environ["GITHUB_EVENT_NAME"] == "push":
+    return overrides.get(os.environ["STACK_ID"], default)
+
+
+def check_mode():
+    require_event(deployment_mode(), os.environ["GITHUB_EVENT_NAME"])
+
+
+def require_event(mode, event):
+    if event not in MODES[mode]:
         raise DeploymentError(f"Deployment mode is {mode}. Check the client deployment settings.")
 
 
@@ -321,7 +341,7 @@ def ready(directory):
 if __name__ == "__main__":
     try:
         command, *args = sys.argv[1:]
-        {"gate": gate, "current-main": current_main, "record": record, "fetch": fetch, "ready": ready}[command](*args)
+        {"check-mode": check_mode, "gate": gate, "current-main": current_main, "record": record, "fetch": fetch, "ready": ready}[command](*args)
     except DeploymentError as error:
         sys.exit(str(error))
     except (KeyError, TypeError, ValueError, OSError, subprocess.CalledProcessError, zipfile.BadZipFile):

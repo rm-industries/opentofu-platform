@@ -111,6 +111,12 @@ jobs:
           test -n "$REQUESTED_STACK" || { echo 'Enter a registered stack ID.' >&2; exit 1; }
           python3 .opentofu-platform/.github/ci/stacks.py "$REQUESTED_STACK"
 
+      - name: Check deployment mode
+        if: ${{ !inputs.verify_credentials_only }}
+        env:
+          STACK_ID: ${{ inputs.stack_id }}
+        run: python3 .opentofu-platform/.github/ci/deployment.py check-mode
+
   apply:
     needs: select
     concurrency:

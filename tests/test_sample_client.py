@@ -119,6 +119,24 @@ class SampleClientPlanTest(SampleClientHarness):
         outputs = harness.call(CALLERS / "opentofu-plan.yml", "plan", inputs={"stack_id": stack_id})
         return harness, outputs
 
+    def test_environment_summary_and_logs(self):
+        plan = staging_plan()
+        plan["resource_changes"].append(resource(
+            "render_web_service.example", ["update"],
+            {"env_vars": {"SETTING": {"value": "old-marker"}}},
+            {"env_vars": {"SETTING": {"value": "new-marker"}}},
+        ))
+        plan["resource_changes"].append(resource(
+            "example_copy.main", ["update"], {"copy": "old-marker"}, {"copy": "new-marker"},
+        ))
+        with patch.dict(FIXTURE_PLANS, {WEBSITE_ROOT: lambda: plan}):
+            harness, _ = self.plan("example-website")
+        summary = (harness.root / "summary.md").read_text()
+        self.assertIn("SETTING", summary)
+        for output in [summary, *(path.read_text() for path in harness.root.glob("*.log"))]:
+            self.assertNotIn("old-marker", output)
+            self.assertNotIn("new-marker", output)
+
     def test_every_registered_stack_is_selected_planned_and_classified(self):
         harness, outputs = self.plan()
         self.assertEqual(outputs["count"], "4")
@@ -381,6 +399,54 @@ class SampleClientPreviewTest(SampleClientPullRequest):
         self.assertEqual({environment for name, job, environment, _ in harness.jobs
                           if (name, job) == ("opentofu-preview-pr.yml", "plan")}, {"tofu-plan"})
 
+    def test_environment_changes(self):
+        from reviewed_plan import render_change
+
+        old = {"env_vars": {"SETTING": {"value": "old-marker"}}}
+        new = {"env_vars": {"SETTING": {"value": "new-marker"}}}
+        for actions, before, after, status in (
+            (["create"], None, new, "added"),
+            (["update"], old, new, "changed"),
+            (["update"], old, {"env_vars": {}}, "removed"),
+            (["delete"], old, None, "removed"),
+            (["delete", "create"], old, new, "changed"),
+        ):
+            with self.subTest(actions=actions, status=status):
+                summary = render_change({"address": "render_web_service.example", "type": "render_web_service",
+                                         "change": {"actions": actions, "before": before, "after": after}})
+                self.assertNotIn("marker", summary)
+                self.assertIn('SETTING&quot;</code>: ' + status, summary)
+
+    def test_environment_fallback_and_copies(self):
+        from reviewed_plan import render_change
+
+        change = resource("render_web_service.example", ["update"], {"config": None},
+                          {"config": {"env_vars": {"SETTING": {"value": "fixture-marker"}}},
+                           "copy": "fixture-marker"})
+        summary = render_change(change)
+        self.assertNotIn("marker", summary)
+        self.assertEqual(summary.count("_sensitive_"), 2)
+
+    def test_environment_preview_binds_hidden_values(self):
+        self.website_plan = staging_plan()
+        service = resource("render_web_service.example", ["update"],
+                           {"env_vars": {"SETTING": {"value": "old-marker"}}},
+                           {"env_vars": {"SETTING": {"value": "new-marker"}}})
+        service["provider_name"] = "registry.opentofu.org/example/example"
+        copy = resource("example_copy.main", ["create"], None, {"copy": "old-marker"})
+        copy["provider_name"] = service["provider_name"]
+        self.website_plan["resource_changes"].extend([copy, service])
+
+        def evidence():
+            body = self.preview().log("gh")[0][4]
+            self.assertIn("SETTING", body)
+            self.assertNotIn("marker", body)
+            return json.loads(re.search(r"<!-- opentofu-evidence (.*) -->", body)[1])["stacks"]
+
+        original = evidence()
+        service["change"]["after"]["env_vars"]["SETTING"]["value"] = "other-marker"
+        self.assertNotEqual(original, evidence())
+
     def test_delete_hides_unmarked_copy_of_sensitive_input(self):
         from reviewed_plan import render_change
 
@@ -492,6 +558,7 @@ class SampleClientRegistrationTest(SampleClientPullRequest):
         settings["profile_policies"] = {"widgets": "small"}
         settings["credential_profiles"] = {"widgets": {
             "plan_environment": self.plan_environment, "apply_environment": self.apply_environment,
+            "inputs": ["TF_VAR_cloudflare_zone_id"],
             "variables": {"EXAMPLE_TOKEN": "CLOUDFLARE_API_TOKEN"},
         }}
         config.write_text(json.dumps(settings))
@@ -509,6 +576,22 @@ class SampleClientRegistrationTest(SampleClientPullRequest):
             'resource "example_widget" "main" {}\n'
         )
 
+    def test_push_only_widget_allows_manual_plan_but_stops_apply_before_credentials(self):
+        config = self.origin / "opentofu-client.json"
+        settings = json.loads(config.read_text())
+        settings["deployment"] = {"default": "automatic", "stacks": {"widgets": "push-only"}}
+        config.write_text(json.dumps(settings))
+        main = self.harness("workflow_dispatch", self.merge)
+        main.client = self.origin
+        main.gh_responses = {f"repos/{REPOSITORY}/branches/main": {"commit": {"sha": self.merge}}}
+        main.plans["stacks/widgets"] = repositories_plan()
+        main.call(CALLERS / "opentofu-plan.yml", "plan", inputs={"stack_id": "widgets"})
+        with self.assertRaisesRegex(WorkflowError, "push-only"):
+            main.call(CALLERS / "opentofu-apply.yml", "apply", inputs={
+                "stack_id": "widgets", "plan_run_id": "7002", "plan_artifact_id": "901",
+                "verify_credentials_only": False, "allow_delete": True})
+        self.assertNotIn(self.apply_environment, {job[2] for job in main.jobs})
+
     def test_new_provider_registration_through_reviewed_apply_and_verification(self):
         from html import unescape
 
@@ -518,6 +601,8 @@ class SampleClientRegistrationTest(SampleClientPullRequest):
         with patch.dict(FIXTURE_PLANS, {"stacks/widgets": lambda: plan}):
             harness = self.preview()
         body = unescape(harness.log("gh")[0][4])
+        self.assertEqual({row["zone_id"] for row in harness.log("tofu")
+                          if row["stack"].endswith("/widgets") and row["command"] == "plan"}, {ZONE})
         self.assertIn("#### widgets · changes", body)
         self.assertIn('**Create** <code>"example_widget.main"</code>', body)
         self.assertEqual({entry["environment"] for entry in harness.log("op")},
@@ -596,6 +681,8 @@ class SampleClientRegistrationTest(SampleClientPullRequest):
         main.call(CALLERS / "opentofu-apply.yml", "apply", inputs=inputs)
         self.assertEqual([row["command"] for row in main.log("tofu") if row["command"] in ("plan", "apply")],
                          ["plan", "apply", "plan"])
+        self.assertEqual([row["zone_id"] for row in main.log("tofu") if row["command"] in ("plan", "apply")],
+                         [ZONE, ZONE, ZONE])
         for name in (self.plan_environment, self.apply_environment):
             role = main.environments[name]
             self.assertIn({"environment": role["vars"]["OP_ENVIRONMENT_ID"],
@@ -616,7 +703,7 @@ class IsolatedB2RegistrationTest(SampleClientRegistrationTest):
         for name in (self.plan_environment, self.apply_environment):
             harness.environments[name] = {
                 "vars": {"B2_STATE_ENDPOINT": "https://s3.example.com", "B2_STATE_REGION": "us-west-004",
-                         "OP_ENVIRONMENT_ID": name, "OPENTOFU_CREDENTIAL_SOURCE": "onepassword-service-account"},
+                         "CLOUDFLARE_ZONE_ID": ZONE, "OP_ENVIRONMENT_ID": name, "OPENTOFU_CREDENTIAL_SOURCE": "onepassword-service-account"},
                 "secrets": {"OP_SERVICE_ACCOUNT_TOKEN": "fixture-" + name},
             }
         return harness

@@ -38,20 +38,39 @@ def load_profiles():
     custom = config.get("credential_profiles", {}) if isinstance(config, dict) else None
     if not isinstance(custom, dict):
         raise RegistrationError("Expected a credential_profiles object.")
+    if "github_repository_variables" in config:
+        variables = config["github_repository_variables"]
+        reserved = {"TF_VAR_github_app_id", "TF_VAR_github_app_installation_id", "TF_VAR_github_app_private_key",
+                    "TF_VAR_shared_state_passphrase", "TF_VAR_state_passphrase", "TF_VAR_billing_email",
+                    "TF_VAR_cloudflare_zone_id", "TF_VAR_cloudflare_account_id"}
+        if not isinstance(variables, dict) or not variables or any(
+            not re.fullmatch(r"TF_VAR_[a-zA-Z_][a-zA-Z0-9_]*", destination) or destination in reserved
+            or not provider_variable(source) or source == "CLOUDFLARE_API_TOKEN"
+            for destination, source in variables.items()
+        ):
+            raise RegistrationError("Invalid GitHub repository credential binding.")
+        profiles["github-repositories"]["repository_variables"] = variables
     for name, settings in custom.items():
         if (name in profiles or not re.fullmatch(ID, name) or not isinstance(settings, dict)
-                or set(settings) != {"plan_environment", "apply_environment", "variables"}
+                or set(settings) - {"inputs", "state_passphrase_alias"} != {"plan_environment", "apply_environment", "variables"}
                 or not all(isinstance(settings[key], str) and re.fullmatch(ID, settings[key])
                            for key in ("plan_environment", "apply_environment"))
+                or ("state_passphrase_alias" in settings and settings["state_passphrase_alias"] != "TF_VAR_state_passphrase")
                 or not isinstance(settings["variables"], dict)):
             raise RegistrationError("Invalid credential profile or built-in override.")
         for destination, source in settings["variables"].items():
             if not provider_variable(source) or not (
                 provider_variable(destination)
                 or (re.fullmatch(r"TF_VAR_[a-zA-Z_][a-zA-Z0-9_]*", destination)
-                    and destination != "TF_VAR_shared_state_passphrase")
+                    and destination not in {"TF_VAR_shared_state_passphrase", "TF_VAR_state_passphrase"})
             ):
                 raise RegistrationError("Invalid provider credential variable.")
+        inputs = settings.get("inputs", [])
+        if not isinstance(inputs, list) or any(
+            key not in ("TF_VAR_cloudflare_zone_id", "TF_VAR_cloudflare_account_id")
+            or key in settings["variables"] for key in inputs
+        ):
+            raise RegistrationError("Invalid or conflicting trusted profile input.")
         profiles[name] = settings
     if ({p["plan_environment"] for p in profiles.values()}
             & {p["apply_environment"] for p in profiles.values()}):
@@ -71,9 +90,35 @@ def load_profiles():
     return profiles
 
 
+def valid_scope_map(value):
+    return isinstance(value, dict) and bool(value) and all(
+        key.strip() and (valid_scope_map(item) if isinstance(item, dict)
+                         else isinstance(item, str) and item.strip())
+        for key, item in value.items()
+    )
+
+
+def valid_grant(grant):
+    if not isinstance(grant, dict) or set(grant) != {"resources", "permission_groups"}:
+        return False
+    groups = grant["permission_groups"]
+    return valid_scope_map(grant["resources"]) and isinstance(groups, list) and bool(groups) and all(
+        valid_scope_map(group) and isinstance(group.get("id"), str)
+        for group in groups
+    )
+
+
 def validate_rules(rules):
     for rule, resources in rules.items():
-        if rule not in {"scope", "permissions", "elevated"} or not isinstance(resources, dict) or not resources:
+        if rule in {"allowed_types", "allowed_addresses", "prevent_destroy"}:
+            if not isinstance(resources, list) or not resources or not all(
+                isinstance(value, str) and value and value == value.strip() and
+                (rule != "allowed_types" or re.fullmatch(r"[a-z][a-z0-9_]*", value))
+                for value in resources
+            ):
+                raise RegistrationError("Invalid policy resource list.")
+            continue
+        if rule not in {"scope", "permissions", "elevated", "token_roles"} or not isinstance(resources, dict) or not resources:
             raise RegistrationError("Invalid policy rule.")
         for kind, fields in resources.items():
             if not re.fullmatch(r"[a-z][a-z0-9_]*", kind):
@@ -87,6 +132,11 @@ def validate_rules(rules):
             if not isinstance(fields, dict) or not fields:
                 raise RegistrationError("Invalid policy resource.")
             for field, allowed in fields.items():
+                if rule == "token_roles":
+                    if (not field.strip() or not isinstance(allowed, list) or not allowed
+                            or not all(valid_grant(grant) for grant in allowed)):
+                        raise RegistrationError("Invalid token role.")
+                    continue
                 if (not re.fullmatch(r"[a-z][a-z0-9_]*", field) or not isinstance(allowed, list)
                         or not allowed or not all(isinstance(v, str) and v.strip() for v in allowed)):
                     raise RegistrationError("Invalid policy attribute or allowed values.")
@@ -149,10 +199,11 @@ def validate_bindings(stacks):
             seen[value] = name
 
 
-def load_stacks():
+def load_stacks(profiles=None):
     repository = client_root()
     registry = json.loads((repository / "opentofu-stacks.json").read_text())
-    profiles = load_profiles()
+    if profiles is None:
+        profiles = load_profiles()
     default = default_profile(profiles)
     stacks = {name: stack_entry(name, entry, profiles, repository, default) for name, entry in registry.items()}
     if default:
@@ -166,7 +217,8 @@ def main():
     args = parser.parse_args()
     stack_id = args.stack_id
     try:
-        stacks = load_stacks()
+        profiles = load_profiles()
+        stacks = load_stacks(profiles)
     except RegistrationError as error:
         parser.exit(1, f"{error}\n")
     except (KeyError, OSError, TypeError, ValueError):
@@ -177,6 +229,9 @@ def main():
     matrix = {"include": [selected] if selected else list(stacks.values())}
     # An empty registry selects no stacks. Workflows skip the matrix when the count is 0.
     outputs = {**selected, "matrix": json.dumps(matrix), "count": len(matrix["include"])}
+    if selected:
+        inputs = profiles[selected["credential_profile"]].get("inputs", [])
+        outputs["profile_inputs"] = " ".join(inputs)
     with Path(os.environ["GITHUB_OUTPUT"]).open("a") as output:
         for name, value in outputs.items():
             print(f"{name}={value}", file=output)

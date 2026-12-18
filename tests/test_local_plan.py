@@ -85,6 +85,26 @@ class LocalPlanHarness(unittest.TestCase):
 
 
 class LocalPlanTest(LocalPlanHarness):
+    def test_environment_values_stay_out_of_local_output(self):
+        from test_website_hosting_plan import resource
+
+        plan = creation_plan()
+        unchanged = {"env_vars": {"STATIC": {"value": "static-marker"}}}
+        plan["resource_changes"].extend([
+            resource("example_copy.main", ["update"], {"copy": "old-marker"},
+                     {"copy": "new-marker", "other": "static-marker"}),
+            resource("render_web_service.static", ["no-op"], unchanged, unchanged),
+        ])
+        plan["resource_changes"].append(resource(
+            "render_web_service.example", ["update"],
+            {"env_vars": {"SETTING": {"value": "old-marker"}}},
+            {"env_vars": {"SETTING": {"value": "new-marker"}}},
+        ))
+        (self.folder / "plans.json").write_text(json.dumps({STACK_ROOT: plan}))
+        result = self.run_plan(STACK, ENVIRONMENT)
+        self.assertIn("SETTING", result.stdout)
+        self.assertNotIn("marker", result.stdout + result.stderr)
+
     def test_a_signed_in_plan_prints_only_the_sanitized_result(self):
         result = self.run_plan(STACK, ENVIRONMENT)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -144,12 +164,30 @@ class PlanVariablesTest(LocalPlanHarness):
     """The plan GitHub environment's non-secret variables come from the operator's shell or, failing that, from the
     client repository's `tofu-plan` environment through gh."""
 
-    def custom_profile(self):
+    def test_repository_plan_loads_both_supplements_with_app(self):
+        config = self.client / "opentofu-client.json"
+        config.write_text(json.dumps({**json.loads(config.read_text()), "github_repository_variables": {
+            "TF_VAR_first": "FIRST_TOKEN", "TF_VAR_second": "SECOND_TOKEN",
+        }}))
+        (self.folder / "plans.json").write_text(json.dumps({"stacks/github/repositories": {
+            "format_version": "1.2", "complete": True, "errored": False,
+            "resource_changes": [], "output_changes": {}, "_check_repository_inputs": True,
+        }}))
+        values = {"FIRST_TOKEN": "first-plan", "SECOND_TOKEN": "second-plan"}
+        result = self.run_plan("github-repositories", ENVIRONMENT, FAKE_OP_EXTRA=json.dumps(values))
+        self.assertEqual(len(self.plans()), 1)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for secret in values.values():
+            self.assertNotIn(secret, result.stdout + result.stderr)
+        self.assertEqual(list(self.temp.iterdir()), [])
+
+    def custom_profile(self, **settings):
         config = self.client / "opentofu-client.json"
         data = json.loads(config.read_text())
         data["credential_profiles"] = {"example": {
             "plan_environment": "example-plan", "apply_environment": "example-apply",
-            "variables": {"EXAMPLE_TOKEN": "SERVICE_TOKEN"},
+            "inputs": ["TF_VAR_cloudflare_zone_id"],
+            "variables": {"EXAMPLE_TOKEN": "SERVICE_TOKEN"}, **settings,
         }}
         config.write_text(json.dumps(data))
         registry = self.client / "opentofu-stacks.json"
@@ -158,15 +196,17 @@ class PlanVariablesTest(LocalPlanHarness):
         registry.write_text(json.dumps(stacks))
 
     def test_custom_plan_environment_and_mapping(self):
-        self.custom_profile()
+        self.custom_profile(state_passphrase_alias="TF_VAR_state_passphrase")
         for variables in ({"R2_STATE_ENDPOINT": "https://r2.example.com"},
                           {"B2_STATE_ENDPOINT": "https://b2.example.com", "B2_STATE_REGION": "us-west-004"}):
             with self.subTest(variables=variables):
                 result = self.run_plan(
                     STACK, ENVIRONMENT, **dict.fromkeys(EXPORTED),
-                    **self.github_environment(variables, "example-plan"),
+                    **self.github_environment({**variables, "CLOUDFLARE_ZONE_ID": ZONE}, "example-plan"),
                     FAKE_OP_EXTRA=json.dumps({"SERVICE_TOKEN": "fixture-plan-token", "DEPLOY_TOKEN": "private"}))
                 self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertTrue(self.plans()[-1]["state_alias"])
+                self.assertEqual(self.plans()[-1]["zone_id"], ZONE)
                 self.assertEqual(self.plans()[-1]["state_endpoint"], next(iter(variables.values())))
                 self.assertIn("**Create**", result.stdout)
                 for secret in (*SECRETS, "fixture-plan-token"):
