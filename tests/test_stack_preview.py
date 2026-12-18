@@ -402,6 +402,26 @@ class NewStackPreviewTests(PreviewHarness):
         self.assertEqual(self.matrix()[NEW_STACK]["plan_environment"], "isolated-plan")
         self.assertNotIn("isolated-deploy", self.outputs()["matrix"])
 
+    def test_default_allows_only_preapproved_new_stack(self):
+        config = self.folder / "custom.json"
+        binding = {key: NEW_ENTRY[key] for key in ("root", "state_identity")}
+        config.write_text(json.dumps({
+            "stack_defaults": {"credential_profile": "example"},
+            "credential_profiles": {"example": {
+                "plan_environment": "isolated-plan", "apply_environment": "isolated-deploy",
+                "variables": {}, "allowed_stacks": {NEW_STACK: binding},
+            }},
+        }))
+        for change in ({"state_identity": "other"}, {"root": "stacks/other"}, {}):
+            registry = {**REGISTRY, NEW_STACK: {**binding, **change}}
+            checked = self.run_script("select", TEST_PR_REGISTRY=json.dumps(registry),
+                                      OPENTOFU_CLIENT_CONFIG=str(config))
+            if change:
+                self.assertNotEqual(checked.returncode, 0, change)
+            else:
+                self.assertEqual(checked.returncode, 0, checked.stderr)
+                self.assertEqual(self.matrix()[NEW_STACK]["credential_profile"], "example")
+
     def test_privileged_profile_cannot_be_selected_without_a_default(self):
         config = self.folder / "custom.json"
         profile = {"plan_environment": "isolated-plan", "apply_environment": "isolated-deploy",

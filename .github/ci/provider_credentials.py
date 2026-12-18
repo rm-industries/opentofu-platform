@@ -68,12 +68,17 @@ def trusted_metadata(settings):
 
 def credential_mapping(profiles, profile, stack):
     settings = profiles[profile]
+    roots = {os.environ[key] for key in ("STACK_ROOT", "STACK_DIR") if key in os.environ}
+    if "allowed_stacks" in settings:
+        binding = settings["allowed_stacks"].get(stack)
+        if (not binding or roots != {binding["root"]}
+                or os.environ.get("STATE_IDENTITY") != binding["state_identity"]):
+            sys.exit("Invalid credential profile stack binding.")
     repository = profiles["github-repositories"]
     selected = repository.get("repository_stack")
     if stack != (selected["id"] if selected else "github-repositories"):
         return settings.get("variables")
     if selected:
-        roots = {os.environ[key] for key in ("STACK_ROOT", "STACK_DIR") if key in os.environ}
         if profile != selected["credential_profile"] or roots != {selected["root"]}:
             sys.exit("Invalid repository stack credentials.")
     if "repository_variables" in settings:
