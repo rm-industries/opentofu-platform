@@ -35,6 +35,37 @@ class PolicyPresetTests(unittest.TestCase):
                                "after_unknown": unknown or {}}}
         return rollout_policy({"resource_changes": [resource]}, "example")
 
+    def test_identity_provider_boundary_checks_new_and_existing_resources(self):
+        kind = "example_identity_provider"
+        self.rules["allowed_types"] = [kind]
+        token = {"account_id": "example"}
+        self.assertEqual(self.policy(None, {"name": "example"}, kind, ["create"]), "routine")
+        self.assertEqual(self.policy(None, token, actions=["create"]), "blocked")
+        self.assertEqual(self.policy(token, None, actions=["delete"]), "blocked")
+        self.assertEqual(self.policy(token, token, actions=["no-op"]), "blocked")
+        self.rules["allowed_addresses"] = [kind + ".other"]
+        self.assertEqual(self.policy(None, {"name": "example"}, kind, ["create"]), "blocked")
+        self.assertEqual(self.policy({"name": "example"}, None, kind, ["delete"]), "blocked")
+        self.rules["allowed_addresses"] = [kind + ".main"]
+        self.assertEqual(self.policy(None, {"name": "example"}, kind, ["create"]), "routine")
+
+    def test_protected_bucket_cannot_be_destroyed_even_with_confirmation(self):
+        import deployment
+
+        bucket = {"name": "example"}
+        self.rules["prevent_destroy"] = ["example_bucket.main"]
+        self.assertEqual(self.policy(bucket, bucket, "example_bucket"), "routine")
+        self.assertEqual(self.policy({"name": "example"}, None, "example_other", ["delete"]), "delete")
+        with patch("stacks.load_stacks", return_value={"sample": {"credential_profile": "example"}}), \
+                patch.dict(os.environ, STACK_ID="sample", GITHUB_EVENT_NAME="workflow_dispatch",
+                           ALLOW_DELETE="true", GITHUB_RUN_ATTEMPT="1"):
+            for actions in (["delete"], ["delete", "create"], ["create", "delete"]):
+                with self.subTest(actions=actions):
+                    result = self.policy(bucket, None if actions == ["delete"] else bucket, "example_bucket", actions)
+                    self.assertEqual(result, "blocked")
+                    with self.assertRaises(deployment.DeploymentError):
+                        deployment.check_policy(result)
+
     def test_scope_checks_both_sides_even_for_destructive_changes(self):
         owned = {"account_id": "example"}
         foreign = {"account_id": "other"}
@@ -59,6 +90,9 @@ class PolicyPresetTests(unittest.TestCase):
 
     def test_invalid_presets_fail_registration(self):
         for presets in ({"github-repositories": self.rules}, {"bad": {"delete": "routine"}},
+                        {"bad": {"allowed_types": ["*"]}},
+                        {"bad": {"allowed_addresses": []}},
+                        {"bad": {"prevent_destroy": [" example_bucket.main"]}},
                         {"bad": {"scope": {"example_token": {"account_id": "example"}}}},
                         {"bad": {"permissions": {"example_token": {"permissions": []}}}},
                         {"bad": {"elevated": {"example_repository": "visibility"}}}):

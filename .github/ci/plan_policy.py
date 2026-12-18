@@ -61,6 +61,13 @@ def rollout_policy(plan, profile="cloudflare-zone"):
         change = resource["change"]
         if resource.get("previous_address") or resource.get("deposed") or change.get("importing"):
             return "blocked"
+        kind = resource.get("type")
+        address = resource.get("address")
+        if ("allowed_types" in rules and kind not in rules["allowed_types"]
+                or "allowed_addresses" in rules and address not in rules["allowed_addresses"]):
+            return "blocked"
+        if "delete" in change["actions"] and address in rules.get("prevent_destroy", []):
+            return "blocked"
         if change["actions"] == ["no-op"]:
             continue
         if not owns(profile, plan, resource):
@@ -68,7 +75,6 @@ def rollout_policy(plan, profile="cloudflare-zone"):
         impact = classify_change(plan, resource, profile)
         if impact == "blocked":
             return "blocked"
-        kind = resource.get("type")
         before, after = change.get("before"), change.get("after")
         scope = rules.get("scope", {}).get(kind, {})
         permissions = rules.get("permissions", {}).get(kind, {})

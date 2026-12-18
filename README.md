@@ -362,6 +362,14 @@ block apply even with approval. Changes to elevated fields require the matching
 their usual policy. Presets cannot reuse profile names, remove built-in restrictions or
 downgrade deletes and replacements.
 
+Three optional preset keys accept nonempty lists of exact strings. For example,
+`"allowed_types": ["example_identity_provider"]` restricts the stack to one type.
+`"allowed_addresses": ["example_identity_provider.main"]` restricts it to one
+full resource address. Both lists apply when present, including to unchanged
+resources in the plan. Independently, `"prevent_destroy": ["example_bucket.state"]`
+blocks deletion and replacement of that address even with confirmation. Use full
+module paths and instance keys where applicable. There is no wildcard matching.
+
 For tokens with nested grants, add `token_roles` to the preset. Each resource type
 maps exact token names to allowed grants. For example,
 

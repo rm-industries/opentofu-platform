@@ -97,6 +97,14 @@ def valid_grant(grant):
 
 def validate_rules(rules):
     for rule, resources in rules.items():
+        if rule in {"allowed_types", "allowed_addresses", "prevent_destroy"}:
+            if not isinstance(resources, list) or not resources or not all(
+                isinstance(value, str) and value and value == value.strip() and
+                (rule != "allowed_types" or re.fullmatch(r"[a-z][a-z0-9_]*", value))
+                for value in resources
+            ):
+                raise RegistrationError("Invalid policy resource list.")
+            continue
         if rule not in {"scope", "permissions", "elevated", "token_roles"} or not isinstance(resources, dict) or not resources:
             raise RegistrationError("Invalid policy rule.")
         for kind, fields in resources.items():
