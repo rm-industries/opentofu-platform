@@ -77,9 +77,27 @@ def load_profiles():
     return profiles
 
 
+def valid_scope_map(value):
+    return isinstance(value, dict) and bool(value) and all(
+        key.strip() and (valid_scope_map(item) if isinstance(item, dict)
+                         else isinstance(item, str) and item.strip())
+        for key, item in value.items()
+    )
+
+
+def valid_grant(grant):
+    if not isinstance(grant, dict) or set(grant) != {"resources", "permission_groups"}:
+        return False
+    groups = grant["permission_groups"]
+    return valid_scope_map(grant["resources"]) and isinstance(groups, list) and bool(groups) and all(
+        valid_scope_map(group) and isinstance(group.get("id"), str)
+        for group in groups
+    )
+
+
 def validate_rules(rules):
     for rule, resources in rules.items():
-        if rule not in {"scope", "permissions", "elevated"} or not isinstance(resources, dict) or not resources:
+        if rule not in {"scope", "permissions", "elevated", "token_roles"} or not isinstance(resources, dict) or not resources:
             raise RegistrationError("Invalid policy rule.")
         for kind, fields in resources.items():
             if not re.fullmatch(r"[a-z][a-z0-9_]*", kind):
@@ -93,6 +111,11 @@ def validate_rules(rules):
             if not isinstance(fields, dict) or not fields:
                 raise RegistrationError("Invalid policy resource.")
             for field, allowed in fields.items():
+                if rule == "token_roles":
+                    if (not field.strip() or not isinstance(allowed, list) or not allowed
+                            or not all(valid_grant(grant) for grant in allowed)):
+                        raise RegistrationError("Invalid token role.")
+                    continue
                 if (not re.fullmatch(r"[a-z][a-z0-9_]*", field) or not isinstance(allowed, list)
                         or not allowed or not all(isinstance(v, str) and v.strip() for v in allowed)):
                     raise RegistrationError("Invalid policy attribute or allowed values.")
