@@ -68,6 +68,13 @@ def rollout_policy(plan, profile="cloudflare-zone"):
             return "blocked"
         if "delete" in change["actions"] and address in rules.get("prevent_destroy", []):
             return "blocked"
+        before, after = change.get("before"), change.get("after")
+        roles = rules.get("token_roles", {}).get(kind)
+        if roles and (
+            any(sensitive_field(change.get("after_unknown", {}), field) for field in ("name", "policies"))
+            or any(not permitted_token(side, roles) for side in (before, after) if side is not None)
+        ):
+            return "blocked"
         if change["actions"] == ["no-op"]:
             continue
         if not owns(profile, plan, resource):
@@ -75,20 +82,15 @@ def rollout_policy(plan, profile="cloudflare-zone"):
         impact = classify_change(plan, resource, profile)
         if impact == "blocked":
             return "blocked"
-        before, after = change.get("before"), change.get("after")
         scope = rules.get("scope", {}).get(kind, {})
         permissions = rules.get("permissions", {}).get(kind, {})
         elevated = rules.get("elevated", {}).get(kind, [])
-        roles = rules.get("token_roles", {}).get(kind)
-        token_fields = {"name", "policies"} if roles else set()
         if any(sensitive_field(change.get("after_unknown", {}), field)
-               for field in set(scope).union(permissions, elevated, token_fields)):
+               for field in set(scope).union(permissions, elevated)):
             return "blocked"
         for side in (before, after):
             if side is None:
                 continue
-            if roles and not permitted_token(side, roles):
-                return "blocked"
             for field, allowed in scope.items():
                 if side.get(field) not in allowed:
                     return "blocked"

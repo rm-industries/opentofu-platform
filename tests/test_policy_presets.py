@@ -121,6 +121,21 @@ class PolicyPresetTests(unittest.TestCase):
             {"effect": "allow", "resources": json.dumps(grant["resources"]), "permission_groups": [{"id": "read"}]}
         ]}
 
+    def test_unchanged_token_must_match_role_on_both_sides_of_mixed_plan(self):
+        token = self.token()
+        self.path.write_text(json.dumps(self.config))
+        unchanged = {"actions": ["no-op"], "before": token, "after": token}
+        plan = {"resource_changes": [
+            {"type": "example_other", "address": "example_other.main", "mode": "managed",
+             "change": {"actions": ["create"], "before": None, "after": {"name": "example"}}},
+            {"type": "example_token", "address": "example_token.main", "mode": "managed",
+             "change": unchanged},
+        ]}
+        self.assertEqual(rollout_policy(plan, "example"), "routine")
+        for side in ("before", "after"):
+            with self.subTest(side=side), patch.dict(unchanged, {side: dict(token, name="other")}):
+                self.assertEqual(rollout_policy(plan, "example"), "blocked")
+
     def test_role_accepts_encoded_scoped_grant(self):
         self.assertEqual(self.policy(None, self.token(), actions=["create"]), "routine")
 
