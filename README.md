@@ -359,6 +359,29 @@ block apply even with approval. Changes to elevated fields require the matching
 their usual policy. Presets cannot reuse profile names, remove built-in restrictions or
 downgrade deletes and replacements.
 
+For tokens with nested grants, add `token_roles` to the preset. Each resource type
+maps exact token names to allowed grants. For example,
+
+```json
+{
+  "token_roles": {
+    "example_token": {
+      "example-reader": [{
+        "resources": {"zone.example": "*"},
+        "permission_groups": [{"id": "read", "meta": {"scope": "zone"}}]
+      }]
+    }
+  }
+}
+```
+
+Every existing and planned token must have a listed name and nonempty `policies`.
+Each statement must have effect `allow`, the exact resource map of one grant
+(object or JSON-encoded object, including any nested keys and literal wildcards),
+and a nonempty subset of that grant's permission group objects. Group IDs and
+any scope metadata must match exactly. Unknown names or policies block apply.
+Keep account restrictions in `scope` alongside these rules.
+
 Each mapping key is a destination and its value names a required source. Use uppercase
 credential names ending in `_TOKEN`, `_KEY`, `_SECRET`, `_PASSWORD`, `_ID`, `_PEM` or
 `_PASSPHRASE`, outside reserved control and state namespaces. Destinations can also be

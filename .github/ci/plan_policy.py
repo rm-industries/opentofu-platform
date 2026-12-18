@@ -1,5 +1,6 @@
 """Classify changes eligible for shared stack apply."""
 
+import json
 from pathlib import Path
 import sys
 
@@ -8,6 +9,36 @@ from stack_profiles import GITHUB_APPLY_BLOCK, HOSTING_APPLY_BLOCK, PROFILES, ow
 
 # The order in which a plan's policy escalates: a later policy's opt-in covers the earlier ones.
 RANK = ("no-changes", "routine", "delete", "repository-risk")
+
+
+def unique_resources(pairs):
+    resources = dict(pairs)
+    if len(resources) != len(pairs):
+        raise ValueError("Duplicate resource key.")
+    return resources
+
+
+def permitted_token(side, roles):
+    name = side.get("name")
+    policies = side.get("policies")
+    if not isinstance(name, str) or name not in roles or not isinstance(policies, list) or not policies:
+        return False
+    for statement in policies:
+        if not isinstance(statement, dict) or statement.get("effect") != "allow":
+            return False
+        resources = statement.get("resources")
+        if isinstance(resources, str):
+            try:
+                resources = json.loads(resources, object_pairs_hook=unique_resources)
+            except (ValueError, RecursionError):
+                return False
+        groups = statement.get("permission_groups")
+        if not isinstance(groups, list) or not groups:
+            return False
+        if not any(resources == grant["resources"] and all(group in grant["permission_groups"] for group in groups)
+                   for grant in roles[name]):
+            return False
+    return True
 
 
 def rollout_policy(plan, profile="cloudflare-zone"):
@@ -42,12 +73,16 @@ def rollout_policy(plan, profile="cloudflare-zone"):
         scope = rules.get("scope", {}).get(kind, {})
         permissions = rules.get("permissions", {}).get(kind, {})
         elevated = rules.get("elevated", {}).get(kind, [])
+        roles = rules.get("token_roles", {}).get(kind)
+        token_fields = {"name", "policies"} if roles else set()
         if any(sensitive_field(change.get("after_unknown", {}), field)
-               for field in set(scope).union(permissions, elevated)):
+               for field in set(scope).union(permissions, elevated, token_fields)):
             return "blocked"
         for side in (before, after):
             if side is None:
                 continue
+            if roles and not permitted_token(side, roles):
+                return "blocked"
             for field, allowed in scope.items():
                 if side.get(field) not in allowed:
                     return "blocked"
