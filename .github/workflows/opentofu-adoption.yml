@@ -74,6 +74,7 @@ jobs:
       contents: read
     outputs:
       root: ${{ steps.stacks.outputs.root }}
+      state_identity: ${{ steps.stacks.outputs.state_identity }}
       state_group: ${{ steps.stacks.outputs.state_group }}
       plan_environment: ${{ steps.stacks.outputs.plan_environment }}
       credential_profile: ${{ steps.stacks.outputs.credential_profile }}
@@ -107,6 +108,7 @@ jobs:
     environment: ${{ needs.select.outputs.plan_environment }}
     env:
       STACK_ID: ${{ inputs.stack_id }}
+      STATE_IDENTITY: ${{ needs.select.outputs.state_identity }}
       STACK_DIR: ${{ needs.select.outputs.root }}
       CREDENTIAL_PROFILE: ${{ needs.select.outputs.credential_profile }}
       TF_IN_AUTOMATION: "true"

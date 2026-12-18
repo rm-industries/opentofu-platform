@@ -53,7 +53,7 @@ def load_profiles():
         profiles["github-repositories"]["repository_variables"] = variables
     for name, settings in custom.items():
         if (name in profiles or not re.fullmatch(ID, name) or not isinstance(settings, dict)
-                or set(settings) - {"inputs", "state_passphrase_alias"} != {"plan_environment", "apply_environment", "variables"}
+                or set(settings) - {"inputs", "state_passphrase_alias", "allowed_stacks"} != {"plan_environment", "apply_environment", "variables"}
                 or not all(isinstance(settings[key], str) and re.fullmatch(ID, settings[key])
                            for key in ("plan_environment", "apply_environment"))
                 or ("state_passphrase_alias" in settings and settings["state_passphrase_alias"] != "TF_VAR_state_passphrase")
@@ -73,6 +73,15 @@ def load_profiles():
         ):
             raise RegistrationError("Invalid or conflicting trusted profile input.")
         profiles[name] = settings
+        if "allowed_stacks" in settings:
+            allowed = settings["allowed_stacks"]
+            if not isinstance(allowed, dict) or not allowed:
+                raise RegistrationError("Expected a nonempty allowed_stacks object.")
+            for stack, binding in allowed.items():
+                if (not isinstance(binding, dict) or set(binding) != {"root", "state_identity"}
+                        or not isinstance(binding["root"], str)):
+                    raise RegistrationError("Invalid allowed stack binding.")
+                stack_entry(stack, binding, profiles, None, name)
     if "github_repository_stack" in config:
         name = config["github_repository_stack"]
         if (not isinstance(name, str) or name == "github-organization"
@@ -178,6 +187,10 @@ def stack_entry(name, entry, profiles, repository, default=None):
     if not all(isinstance(value, str) for value in (name, identity, profile)) or profile not in profiles:
         raise ValueError("Invalid stack registry entry.")
     environments = profiles[profile]
+    if "allowed_stacks" in environments:
+        binding = environments["allowed_stacks"].get(name)
+        if entry["root"] != str(root) or binding != {"root": str(root), "state_identity": identity}:
+            raise RegistrationError("Invalid OpenTofu stack registry binding for credential profile.")
     if (
         root.is_absolute() or root.parts[:1] != ("stacks",) or ".." in root.parts
         or not re.fullmatch(r"[a-z0-9][a-z0-9./_-]+", str(root))

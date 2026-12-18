@@ -179,7 +179,7 @@ locked="1Password is locked or not signed in, or cannot open Environment $enviro
 cd "$client"
 # Job control gives `op` its own process group, so stop() reaches everything it starts.
 set -m
-STACK_ROOT="$stack_root" \
+STATE_IDENTITY="$(sed -n 's/^state_identity=//p' "$private_dir/stack")" STACK_ROOT="$stack_root" \
 python3 -I "$platform/.github/ci/provider_credentials.py" local "$credential_profile" "$stack_id" "$environment_id" "$private_dir/ready" \
   "${clean_bash[@]}" "$script" --loaded \
   "$private_dir" "$client" "$stack_id" "$stack_root" "$credential_profile" &

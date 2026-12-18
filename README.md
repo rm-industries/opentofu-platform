@@ -337,6 +337,23 @@ environments within a role. Plan and apply environment names must be disjoint ac
 profiles. Built-in names are reserved. A proposed new stack can use a custom profile only
 through the trusted default.
 
+To restrict a custom profile, add a nonempty `allowed_stacks` object alongside
+`variables` in that profile. Each key is a stack ID and each value must contain
+exactly the canonical root and state identity.
+
+```json
+{
+  "allowed_stacks": {
+    "example-dns": {"root": "stacks/example-dns", "state_identity": "example-dns"}
+  }
+}
+```
+
+Land the policy first. The listed stacks need not exist yet. Explicit and inherited
+profile selections must match all three fields during registry validation and again
+before CI or local plans load provider credentials. Omit `allowed_stacks` to keep
+the profile unrestricted by stack.
+
 For an existing root that reads `var.state_passphrase`, add
 `"state_passphrase_alias": "TF_VAR_state_passphrase"` alongside `variables` in its
 custom credential profile. Local plans and both CI roles then supply the same
