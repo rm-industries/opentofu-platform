@@ -274,6 +274,9 @@ land a separate policy PR adding this field to `opentofu-client.json`.
 ```
 
 `manual` permits reviewed dispatch only. `automatic` also permits apply on a main push.
+`push-only` permits only reviewed post-merge apply on a main push. It leaves manual
+planning available and blocks manual apply even with delete confirmation. To restrict
+one stack, set `"stacks": {"example-zone": "push-only"}` under an `automatic` default.
 Stack overrides must name registered stacks and may only restrict the default. Existing profile safeguards still apply.
 Both routes require a successful preview before an eligible approval or authorized
 self-merge. High-impact changes also require the preview-specific opt-in. Dispatch
