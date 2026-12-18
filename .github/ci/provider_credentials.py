@@ -66,8 +66,17 @@ def trusted_metadata(settings):
     return metadata
 
 
-def credential_mapping(settings, stack):
-    if stack == "github-repositories" and "repository_variables" in settings:
+def credential_mapping(profiles, profile, stack):
+    settings = profiles[profile]
+    repository = profiles["github-repositories"]
+    selected = repository.get("repository_stack")
+    if stack != (selected["id"] if selected else "github-repositories"):
+        return settings.get("variables")
+    if selected:
+        if (profile != selected["credential_profile"]
+                or os.environ.get("STACK_ROOT", selected["root"]) != selected["root"]):
+            sys.exit("Invalid repository stack credentials.")
+    if "repository_variables" in settings:
         app = ("GITHUB_APP_ID", "GITHUB_APP_INSTALLATION_ID", "GITHUB_APP_PRIVATE_KEY_PEM")
         return {**settings["repository_variables"], **{key: key for key in app}}
     return settings.get("variables")
@@ -95,7 +104,7 @@ def run(wrapper, *args):
     try:
         profiles = load_profiles()
         settings = profiles[profile]
-        variables = credential_mapping(settings, os.environ["STACK_ID"])
+        variables = credential_mapping(profiles, profile, os.environ["STACK_ID"])
     except (KeyError, ValueError, OSError):
         sys.exit("Invalid credential profile.")
     if variables is None:
@@ -121,7 +130,7 @@ def local(profile, stack, environment, ready, *command):
 
     profiles = load_profiles()
     settings = profiles[profile]
-    mapping = credential_mapping(settings, stack)
+    mapping = credential_mapping(profiles, profile, stack)
     command = (*command, "mapped" if mapping is not None else "loaded")
     if mapping is not None:
         for source in mapping.values():

@@ -46,7 +46,9 @@ if len(matches) != 1:
     sys.exit(f"fake tofu: no fixture plan for {stack}")
 plan = plans[matches[0]]
 if plan.get("_check_repository_inputs") and (
-    os.environ.get("TF_VAR_first") != "first-plan" or os.environ.get("TF_VAR_second") != "second-plan"
+    os.environ.get("GITLAB_TOKEN") != "mirror-plan" or "MIRROR_TOKEN" in os.environ
+    or os.environ.get("TF_VAR_github_app_id") != "1" or os.environ.get("TF_VAR_github_app_installation_id") != "2"
+    or os.environ.get("TF_VAR_first") != "first-plan" or os.environ.get("TF_VAR_second") != "second-plan"
     or os.environ.get("TF_VAR_github_app_private_key", "").splitlines()[1:2] != ["Zml4dHVyZQ=="]
     or {"FIRST_TOKEN", "SECOND_TOKEN"} & os.environ.keys()
 ):

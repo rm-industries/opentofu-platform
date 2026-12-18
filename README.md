@@ -257,7 +257,7 @@ A client repository describes itself in `opentofu-client.json`, beside its stack
 | `website.pages_project` | `website-hosting` | The Cloudflare Pages project and its custom domains. |
 | `website.staging` | `website-hosting` | Optional: a non-production website behind zone-level Cloudflare Access (below). `pages_project` is a second Pages project, other than `website.pages_project`. `environment` is the repository's GitHub environment for it, other than `production`. `host` is one DNS label other than `www`, such as `dev`: the site is `<host>.<zone>`. All three are required. |
 
-Every field is optional. When a field is missing, or the file is, no profile owns the resources that field names, so their plans are blocked. A field of the wrong type is an error. The `github-repositories` profile doesn't read the file. Its values come from the [client manifest](#client-manifest), which stays in the operator's private repository.
+Every field is optional. When a field is missing, or the file is, no profile owns the resources that field names, so their plans are blocked. A field of the wrong type is an error. GitHub repository ownership comes from the [client manifest](#client-manifest), which stays in the operator's private repository. Supplemental credential mappings use the client configuration below.
 
 ### Enabling reviewed deployment
 
@@ -345,24 +345,38 @@ Keep the existing secret and encryption configuration. No state migration is nee
 This is the only supported alias. Both destinations and the state secret are
 reserved and cannot be used in provider mappings.
 
-For the `github-repositories` stack using the built-in profile of the same name,
-add this optional top-level field to `opentofu-client.json` in a policy PR.
+To add credentials to an existing repository stack, land a separate policy PR
+changing only `opentofu-client.json`. For example, if `example-repositories` is
+already registered with the built-in `github-repositories` profile, use
 
 ```json
 {
+  "github_repository_stack": "example-repositories",
   "github_repository_variables": {
     "TF_VAR_first_service_token": "FIRST_SERVICE_TOKEN",
-    "TF_VAR_second_service_token": "SECOND_SERVICE_TOKEN"
+    "TF_VAR_second_service_token": "SECOND_SERVICE_TOKEN",
+    "GITLAB_TOKEN": "MIRROR_TOKEN"
   }
 }
 ```
 
-Each destination must be a Terraform variable distinct from the platform's App,
-billing, Cloudflare and state inputs. Use credential source names allowed for custom
-profiles, excluding the built-in Cloudflare token. Both bindings must exist in each
-selected store, including the local plan Environment. Use role-scoped values and
-declare the Terraform inputs sensitive. App authentication and policy stay in place.
-The organization stack receives neither binding.
+Omit `github_repository_stack` to retain the default ID `github-repositories`.
+An explicit ID requires a nonempty mapping and replaces the default selection.
+The organization stack cannot be selected. Other stacks sharing the profile or
+store receive none of these mappings.
+
+Use Terraform destinations distinct from the platform's App, billing, Cloudflare
+and state inputs. The only native destination is the GitLab provider's optional
+`GITLAB_TOKEN`. Use source names allowed for custom profiles, excluding the
+built-in Cloudflare token. Supply every configured source alongside the App
+credentials in the local plan Environment and both CI stores, with separate
+read and write values. Declare Terraform inputs sensitive.
+
+Before tagging, rerun all eight consumer compatibility checks on the exact
+merged candidate SHA. Verify the existing stack ID, normalized App credentials,
+both Terraform inputs and native token together in local planning and CI read
+and write paths. Confirm sibling isolation and failure before execution when
+a source is missing. Record results privately and repeat if the SHA changes.
 
 Optional policy presets in `opentofu-client.json` add restrictions to any number of
 profiles. Land policy edits separately from stack changes. For example, add these keys

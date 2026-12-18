@@ -31,14 +31,14 @@ if [[ "$CREDENTIAL_PROFILE" == example ]]; then export SERVICE_TOKEN="service-$r
 export CLOUDFLARE_API_TOKEN="cloudflare-$role" GITHUB_APP_ID="app-$role" GITHUB_APP_INSTALLATION_ID="installation-$role"
 if [[ "$role" == plan ]]; then export GITHUB_APP_PRIVATE_KEY_PEM="$(pem cGxhbg==)"; fi
 if [[ "$role" == deploy ]]; then export GITHUB_APP_PRIVATE_KEY_PEM="$(pem ZGVwbG95)"; fi
-if [[ "$CREDENTIAL_PROFILE" == github-repositories && "$FAKE_REPOSITORY_INPUTS" == yes ]]; then export FIRST_TOKEN="first-$role" SECOND_TOKEN="second-$role"; fi
+if [[ "$FAKE_REPOSITORY_INPUTS" == yes ]]; then export FIRST_TOKEN="first-$role" SECOND_TOKEN="second-$role" MIRROR_TOKEN="mirror-$role"; fi
 if [[ -n "${OMIT:-}" ]]; then unset "$OMIT"; fi
 exec "$@"
 '''
 
 # The command stands in for OpenTofu and prints only names and non-secret fixture values.
 PROBE = r'''
-for name in FIRST_TOKEN SECOND_TOKEN TF_VAR_first TF_VAR_second OPENTOFU_CREDENTIALS B2_STATE_ACCESS_KEY_ID B2_STATE_SECRET_ACCESS_KEY EXAMPLE_TOKEN SERVICE_TOKEN PRIVATE_DEPLOY_TOKEN TF_CLI_ARGS OP_SERVICE_ACCOUNT_TOKEN GH_TOKEN GITHUB_TOKEN AWS_SESSION_TOKEN R2_STATE_ACCESS_KEY_ID \
+for name in GITLAB_TOKEN MIRROR_TOKEN FIRST_TOKEN SECOND_TOKEN TF_VAR_first TF_VAR_second OPENTOFU_CREDENTIALS B2_STATE_ACCESS_KEY_ID B2_STATE_SECRET_ACCESS_KEY EXAMPLE_TOKEN SERVICE_TOKEN PRIVATE_DEPLOY_TOKEN TF_CLI_ARGS OP_SERVICE_ACCOUNT_TOKEN GH_TOKEN GITHUB_TOKEN AWS_SESSION_TOKEN R2_STATE_ACCESS_KEY_ID \
             R2_STATE_SECRET_ACCESS_KEY TOFU_STATE_PASSPHRASE GITHUB_APP_ID GITHUB_APP_INSTALLATION_ID \
             GITHUB_APP_PRIVATE_KEY_PEM CLOUDFLARE_API_TOKEN TF_VAR_cloudflare_zone_id TF_VAR_cloudflare_account_id \
             TF_VAR_github_app_id TF_VAR_github_app_installation_id TF_VAR_github_app_private_key \
@@ -278,6 +278,66 @@ resource "terraform_data" "example" {
         config.write_text(json.dumps({"github_repository_variables": variables}))
         return str(config)
 
+    def test_bound_repository(self):
+        config = Path(self.github_config(
+            TF_VAR_first="FIRST_TOKEN",
+            TF_VAR_second="SECOND_TOKEN",
+            GITLAB_TOKEN="MIRROR_TOKEN",
+        ))
+        root = config.parent
+        stacks = {}
+        for name in ("example-repositories", ORGANIZATION_STACK, "github-repositories", "other"):
+            (root / "stacks" / name).mkdir(parents=True)
+            stacks[name] = {"root": "stacks/" + name, "state_identity": name,
+                            "credential_profile": "cloudflare-zone" if name == "other" else "github-repositories"}
+        (root / "opentofu-stacks.json").write_text(json.dumps(stacks))
+        data = json.loads(config.read_text())
+        self.env.update(OPENTOFU_CLIENT_ROOT=str(root), OPENTOFU_CLIENT_CONFIG=str(config),
+                        GITLAB_TOKEN="inherited")
+        for name in ("missing", ORGANIZATION_STACK, "other", None):
+            config.write_text(json.dumps({**data, "github_repository_stack": name}))
+            result, seen = self.load("github-repositories", "read", STACK_ID="example-repositories")
+            self.assertNotEqual(result.returncode, 0, name)
+            self.assertEqual(seen, {})
+        name = "example-repositories"
+        config.write_text(json.dumps({**data, "github_repository_stack": name}))
+        for profile, path in (("cloudflare-zone", "stacks/example-repositories"),
+                              ("github-repositories", "stacks/other")):
+            result, seen = self.load(profile, "read", STACK_ID=name, STACK_ROOT=path)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(seen, {})
+        for role, store, key in (("read", "plan", "cGxhbg=="), ("write", "deploy", "ZGVwbG95")):
+            result, seen = self.load("github-repositories", role, STACK_ID=name)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(seen, {
+                **STATE, "TF_VAR_first": f"first-{store}", "TF_VAR_second": f"second-{store}",
+                "GITLAB_TOKEN": f"mirror-{store}", "TF_VAR_github_app_id": f"app-{store}",
+                "TF_VAR_github_app_installation_id": f"installation-{store}",
+                "TF_VAR_github_app_private_key": f"-----BEGIN PRIVATE KEY-----\n{key}\n-----END PRIVATE KEY-----",  # gitleaks:allow
+            })
+            values = {
+                "GITHUB_APP_ID": f"app-{store}", "GITHUB_APP_INSTALLATION_ID": f"installation-{store}",
+                "GITHUB_APP_PRIVATE_KEY_PEM": f"-----BEGIN PRIVATE KEY-----{key}-----END PRIVATE KEY-----",  # gitleaks:allow
+                "R2_STATE_ACCESS_KEY_ID": "state-key", "R2_STATE_SECRET_ACCESS_KEY": "state-secret",
+                "TOFU_STATE_PASSPHRASE": "fixture-passphrase", "FIRST_TOKEN": f"first-{store}",
+                "SECOND_TOKEN": f"second-{store}", "MIRROR_TOKEN": f"mirror-{store}",
+                "PRIVATE_DEPLOY_TOKEN": "forbidden",
+            }
+            result, github_seen = self.load("github-repositories", role, STACK_ID=name,
+                                            CREDENTIAL_SOURCE="github-environment",
+                                            OPENTOFU_CREDENTIALS=json.dumps(values))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(github_seen, seen)
+            result, seen = self.load("github-repositories", role, STACK_ID=name, OMIT="MIRROR_TOKEN")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(seen, {})
+            self.assertNotIn(f"first-{store}", result.stderr)
+            for sibling in (ORGANIZATION_STACK, "github-repositories", "other"):
+                result, seen = self.load(stacks[sibling]["credential_profile"], role, STACK_ID=sibling)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertFalse({"GITLAB_TOKEN", "MIRROR_TOKEN", "FIRST_TOKEN", "SECOND_TOKEN",
+                                  "TF_VAR_first", "TF_VAR_second"} & seen.keys())
+
     def test_repository_supplements_reject_collisions_and_reserved_names(self):
         for destination, source in (
             ("TF_VAR_github_app_id", "FIRST_TOKEN"), ("TF_VAR_billing_email", "FIRST_TOKEN"),
@@ -294,9 +354,10 @@ resource "terraform_data" "example" {
     def test_repository_supplements_do_not_reach_organization(self):
         config = self.github_config(TF_VAR_first="FIRST_TOKEN")
         result, seen = self.load("github-repositories", "read", STACK_ID=ORGANIZATION_STACK,
-                                 OPENTOFU_CLIENT_CONFIG=config, TF_VAR_first="inherited")
+                                 OPENTOFU_CLIENT_CONFIG=config, TF_VAR_first="inherited", GITLAB_TOKEN="inherited")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn("TF_VAR_first", seen)
+        self.assertNotIn("GITLAB_TOKEN", seen)
         self.assertNotIn("FIRST_TOKEN", seen)
 
     def test_repository_supplements_require_selected_store(self):
