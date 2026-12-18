@@ -300,7 +300,10 @@ resource "terraform_data" "example" {
         self.assertNotIn("FIRST_TOKEN", seen)
 
     def test_repository_supplements_require_selected_store(self):
-        config = self.github_config(TF_VAR_first="FIRST_TOKEN", TF_VAR_second="SECOND_TOKEN")
+        config = self.github_config(
+            TF_VAR_first="FIRST_TOKEN",
+            TF_VAR_second="SECOND_TOKEN",
+        )
         values = {"GITHUB_APP_ID": "1", "GITHUB_APP_INSTALLATION_ID": "2",
                   "GITHUB_APP_PRIVATE_KEY_PEM": "-----BEGIN PRIVATE KEY-----Zml4dHVyZQ==-----END PRIVATE KEY-----",
                   "R2_STATE_ACCESS_KEY_ID": "key", "R2_STATE_SECRET_ACCESS_KEY": "secret",
@@ -321,7 +324,10 @@ resource "terraform_data" "example" {
         self.assertEqual(seen["TF_VAR_second"], "github-second")
 
     def test_repository_supplements_use_the_app_role(self):
-        config = self.github_config(TF_VAR_first="FIRST_TOKEN", TF_VAR_second="SECOND_TOKEN")
+        config = self.github_config(
+            TF_VAR_first="FIRST_TOKEN",
+            TF_VAR_second="SECOND_TOKEN",
+        )
         for role, store in (("read", "plan"), ("write", "deploy")):
             result, seen = self.load("github-repositories", role, OPENTOFU_CLIENT_CONFIG=config)
             self.assertEqual(result.returncode, 0, result.stderr)
