@@ -174,7 +174,7 @@ Fork PRs are never previewed or planned, because client repositories are public 
 
 ### Reading a generic preview
 
-For unfamiliar resource types, the PR comment shows changed attributes by path, including list positions such as `nodes[0].size`. An absent attribute differs from an explicit `null` and from a value known only after apply. A sensitivity mark on either side hides both values. Mark secrets sensitive in the configuration because reviewers can see unmarked values. Changed root outputs show their action and name only.
+For unfamiliar resource types, the PR comment shows changed attributes by path, including list positions such as `nodes[0].size`. An absent attribute differs from an explicit `null` and from a value known only after apply. A sensitivity mark on either side hides both values. For `env_vars` maps, the preview shows only variable names and whether each was added, changed or removed, even without sensitivity marks. Mark other secrets sensitive in the configuration because reviewers can see unmarked values. Changed root outputs show their action and name only.
 
 For unfamiliar resources, the renderer also hides exact copies of sensitive scalar values within the same resource change. This covers an unmarked `terraform_data.output` that echoes a sensitive `input` during updates and deletes. Mark transformed values and copies in other resources sensitive separately.
 
