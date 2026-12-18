@@ -164,7 +164,8 @@ class PlanVariablesTest(LocalPlanHarness):
             "TF_VAR_first": "FIRST_TOKEN", "TF_VAR_second": "SECOND_TOKEN",
         }}))
         (self.folder / "plans.json").write_text(json.dumps({"stacks/github/repositories": {
-            "format_version": "1.2", "complete": True, "errored": False, "resource_changes": [], "output_changes": {}, "_check_repository_inputs": True,
+            "format_version": "1.2", "complete": True, "errored": False,
+            "resource_changes": [], "output_changes": {}, "_check_repository_inputs": True,
         }}))
         values = {"FIRST_TOKEN": "first-plan", "SECOND_TOKEN": "second-plan"}
         result = self.run_plan("github-repositories", ENVIRONMENT, FAKE_OP_EXTRA=json.dumps(values))

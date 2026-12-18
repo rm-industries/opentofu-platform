@@ -31,14 +31,14 @@ if [[ "$CREDENTIAL_PROFILE" == example ]]; then export SERVICE_TOKEN="service-$r
 export CLOUDFLARE_API_TOKEN="cloudflare-$role" GITHUB_APP_ID="app-$role" GITHUB_APP_INSTALLATION_ID="installation-$role"
 if [[ "$role" == plan ]]; then export GITHUB_APP_PRIVATE_KEY_PEM="$(pem cGxhbg==)"; fi
 if [[ "$role" == deploy ]]; then export GITHUB_APP_PRIVATE_KEY_PEM="$(pem ZGVwbG95)"; fi
-if [[ "$CREDENTIAL_PROFILE" == github-repositories ]]; then export FIRST_TOKEN="first-$role" SECOND_TOKEN="second-$role"; fi
+if [[ "$CREDENTIAL_PROFILE" == github-repositories && "$FAKE_REPOSITORY_INPUTS" == yes ]]; then export FIRST_TOKEN="first-$role" SECOND_TOKEN="second-$role"; fi
 if [[ -n "${OMIT:-}" ]]; then unset "$OMIT"; fi
 exec "$@"
 '''
 
 # The command stands in for OpenTofu and prints only names and non-secret fixture values.
 PROBE = r'''
-for name in TF_VAR_first TF_VAR_second OPENTOFU_CREDENTIALS B2_STATE_ACCESS_KEY_ID B2_STATE_SECRET_ACCESS_KEY EXAMPLE_TOKEN SERVICE_TOKEN PRIVATE_DEPLOY_TOKEN TF_CLI_ARGS OP_SERVICE_ACCOUNT_TOKEN GH_TOKEN GITHUB_TOKEN AWS_SESSION_TOKEN R2_STATE_ACCESS_KEY_ID \
+for name in FIRST_TOKEN SECOND_TOKEN TF_VAR_first TF_VAR_second OPENTOFU_CREDENTIALS B2_STATE_ACCESS_KEY_ID B2_STATE_SECRET_ACCESS_KEY EXAMPLE_TOKEN SERVICE_TOKEN PRIVATE_DEPLOY_TOKEN TF_CLI_ARGS OP_SERVICE_ACCOUNT_TOKEN GH_TOKEN GITHUB_TOKEN AWS_SESSION_TOKEN R2_STATE_ACCESS_KEY_ID \
             R2_STATE_SECRET_ACCESS_KEY TOFU_STATE_PASSPHRASE GITHUB_APP_ID GITHUB_APP_INSTALLATION_ID \
             GITHUB_APP_PRIVATE_KEY_PEM CLOUDFLARE_API_TOKEN TF_VAR_cloudflare_zone_id TF_VAR_cloudflare_account_id \
             TF_VAR_github_app_id TF_VAR_github_app_installation_id TF_VAR_github_app_private_key \
@@ -273,6 +273,7 @@ resource "terraform_data" "example" {
                 })
 
     def github_config(self, **variables):
+        self.env["FAKE_REPOSITORY_INPUTS"] = "yes"
         config = Path(self.env["PATH"].split(":")[0], "opentofu-client.json")
         config.write_text(json.dumps({"github_repository_variables": variables}))
         return str(config)
@@ -289,6 +290,35 @@ resource "terraform_data" "example" {
                 result, seen = self.load("github-repositories", "read", OPENTOFU_CLIENT_CONFIG=config)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(seen, {})
+
+    def test_repository_supplements_do_not_reach_organization(self):
+        config = self.github_config(TF_VAR_first="FIRST_TOKEN")
+        result, seen = self.load("github-repositories", "read", STACK_ID=ORGANIZATION_STACK,
+                                 OPENTOFU_CLIENT_CONFIG=config, TF_VAR_first="inherited")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("TF_VAR_first", seen)
+        self.assertNotIn("FIRST_TOKEN", seen)
+
+    def test_repository_supplements_require_selected_store(self):
+        config = self.github_config(TF_VAR_first="FIRST_TOKEN", TF_VAR_second="SECOND_TOKEN")
+        values = {"GITHUB_APP_ID": "1", "GITHUB_APP_INSTALLATION_ID": "2",
+                  "GITHUB_APP_PRIVATE_KEY_PEM": "-----BEGIN PRIVATE KEY-----Zml4dHVyZQ==-----END PRIVATE KEY-----",
+                  "R2_STATE_ACCESS_KEY_ID": "key", "R2_STATE_SECRET_ACCESS_KEY": "secret",
+                  "TOFU_STATE_PASSPHRASE": "passphrase", "FIRST_TOKEN": "github-first"}
+        for source in ("github-environment", "onepassword-service-account"):
+            result, seen = self.load("github-repositories", "read", OPENTOFU_CLIENT_CONFIG=config,
+                                     CREDENTIAL_SOURCE=source, SECOND_TOKEN="inherited", OMIT="SECOND_TOKEN",
+                                     OPENTOFU_CREDENTIALS=json.dumps(values))
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(seen, {})
+            self.assertIn("Missing mapped provider credential", result.stderr)
+            self.assertNotIn("github-first", result.stderr)
+        values["SECOND_TOKEN"] = "github-second"
+        result, seen = self.load("github-repositories", "write", OPENTOFU_CLIENT_CONFIG=config,
+                                 CREDENTIAL_SOURCE="github-environment", OPENTOFU_CREDENTIALS=json.dumps(values))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(seen["TF_VAR_first"], "github-first")
+        self.assertEqual(seen["TF_VAR_second"], "github-second")
 
     def test_repository_supplements_use_the_app_role(self):
         config = self.github_config(TF_VAR_first="FIRST_TOKEN", TF_VAR_second="SECOND_TOKEN")
