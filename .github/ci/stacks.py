@@ -44,7 +44,8 @@ def load_profiles():
                     "TF_VAR_shared_state_passphrase", "TF_VAR_state_passphrase", "TF_VAR_billing_email",
                     "TF_VAR_cloudflare_zone_id", "TF_VAR_cloudflare_account_id"}
         if not isinstance(variables, dict) or not variables or any(
-            not re.fullmatch(r"TF_VAR_[a-zA-Z_][a-zA-Z0-9_]*", destination) or destination in reserved
+            (destination != "GITLAB_TOKEN" and not re.fullmatch(r"TF_VAR_[a-zA-Z_][a-zA-Z0-9_]*", destination))
+            or destination in reserved
             or not provider_variable(source) or source == "CLOUDFLARE_API_TOKEN"
             for destination, source in variables.items()
         ):
@@ -72,6 +73,17 @@ def load_profiles():
         ):
             raise RegistrationError("Invalid or conflicting trusted profile input.")
         profiles[name] = settings
+    if "github_repository_stack" in config:
+        name = config["github_repository_stack"]
+        if (not isinstance(name, str) or name == "github-organization"
+                or "github_repository_variables" not in config):
+            raise RegistrationError("Invalid GitHub repository stack.")
+        registered = load_stacks(profiles)
+        validate_bindings(registered)
+        selected = registered.get(name)
+        if not selected or selected["credential_profile"] != "github-repositories":
+            raise RegistrationError("Invalid GitHub repository stack.")
+        profiles["github-repositories"]["repository_stack"] = selected
     if ({p["plan_environment"] for p in profiles.values()}
             & {p["apply_environment"] for p in profiles.values()}):
         raise RegistrationError("Keep plan and apply environments separate.")

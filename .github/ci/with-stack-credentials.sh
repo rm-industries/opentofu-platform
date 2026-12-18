@@ -67,6 +67,7 @@ if [[ "$loaded" == false ]]; then
 fi
 shift
 unset OP_SERVICE_ACCOUNT_TOKEN GH_TOKEN GITHUB_TOKEN
+if [[ "$stage" != mapped ]]; then unset GITLAB_TOKEN; fi
 
 require TOFU_STATE_PASSPHRASE
 if [[ "$backend" == B2 ]]; then
