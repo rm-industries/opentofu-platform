@@ -99,14 +99,38 @@ class StackCredentialsTest(unittest.TestCase):
                                 env=env, capture_output=True, text=True)
         return result, dict(item.split("=", 1) for item in result.stdout.split("\0") if item)
 
-    def mapped(self, destination="EXAMPLE_TOKEN", **overrides):
+    def mapped(self, destination="EXAMPLE_TOKEN", role="read", inputs=None, **overrides):
         config = Path(self.env["PATH"].split(":")[0], "opentofu-client.json")
         config.write_text(json.dumps({"credential_profiles": {"example": {
             "plan_environment": "example-plan", "apply_environment": "example-apply",
+            **({"inputs": inputs} if inputs is not None else {}),
             "variables": {destination: "SERVICE_TOKEN"},
         }}}))
-        return self.load("example", "read", STACK_ID="example-site", OPENTOFU_CLIENT_CONFIG=str(config),
+        return self.load("example", role, STACK_ID="example-site", OPENTOFU_CLIENT_CONFIG=str(config),
                          **overrides)
+
+    def test_trusted_zone_is_scoped_to_the_selected_role(self):
+        for role, environment in (("read", "plan"), ("write", "deploy")):
+            result, seen = self.mapped(role=role, inputs=["TF_VAR_cloudflare_zone_id"],
+                                       TF_VAR_cloudflare_zone_id=environment)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(seen, {**STATE, "EXAMPLE_TOKEN": f"service-{environment}",
+                                    "TF_VAR_cloudflare_zone_id": environment})
+
+    def test_missing_trusted_zone_stops_before_provider(self):
+        for role in ("read", "write"):
+            result, seen = self.mapped(role=role, inputs=["TF_VAR_cloudflare_zone_id"],
+                                       TF_VAR_cloudflare_zone_id="")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("TF_VAR_cloudflare_zone_id", result.stderr)
+            self.assertEqual(seen, {})
+
+    def test_trusted_inputs_cannot_import_controls_or_credentials(self):
+        for key in ("TF_CLI_ARGS", "SERVICE_TOKEN", "TF_VAR_shared_state_passphrase",
+                    "TF_VAR_billing_email", "TF_VAR_cloudflare_zone_id"):
+            result, seen = self.mapped("TF_VAR_cloudflare_zone_id", inputs=[key])
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(seen, {})
 
     def test_builtin_cannot_bypass_invalid_profile_registration(self):
         config = Path(self.env["PATH"].split(":")[0], "opentofu-client.json")

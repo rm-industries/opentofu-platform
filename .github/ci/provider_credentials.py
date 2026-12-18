@@ -55,6 +55,15 @@ def onepassword(*command):
         sys.exit(process.wait())
 
 
+def trusted_metadata(settings):
+    metadata = {key: os.environ[key] for key in WORKFLOW if key in os.environ}
+    for key in settings.get("inputs", []):
+        if not os.environ.get(key):
+            sys.exit(f"Missing required profile input: {key}")
+        metadata[key] = os.environ[key]
+    return metadata
+
+
 def run(wrapper, *args):
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from stacks import load_profiles
@@ -62,7 +71,8 @@ def run(wrapper, *args):
     profile = os.environ.get("CREDENTIAL_PROFILE")
     github = os.environ["CREDENTIAL_SOURCE"] == "github-environment"
     try:
-        variables = load_profiles()[profile].get("variables")
+        settings = load_profiles()[profile]
+        variables = settings.get("variables")
     except (KeyError, ValueError, OSError):
         sys.exit("Invalid credential profile.")
     if variables is None:
@@ -74,7 +84,7 @@ def run(wrapper, *args):
         execute(os.environ, {}, values, wrapper, args, keys)
     for source in variables.values():
         os.environ.pop(source, None)
-    metadata = {key: os.environ[key] for key in WORKFLOW if key in os.environ}
+    metadata = trusted_metadata(settings)
     if github:
         execute(metadata, variables, github_values(), wrapper, args)
     onepassword(json.dumps(metadata), json.dumps(variables), wrapper, *args)
@@ -84,12 +94,14 @@ def local(profile, environment, ready, *command):
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from stacks import load_profiles
 
-    mapping = load_profiles()[profile].get("variables")
+    settings = load_profiles()[profile]
+    mapping = settings.get("variables")
     command = (*command, "mapped" if mapping is not None else "loaded")
     if mapping is not None:
         for source in mapping.values():
             os.environ.pop(source, None)
-        metadata = {key: os.environ[key] for key in (*WORKFLOW, "LOCAL_PLAN_STAGE") if key in os.environ}
+        metadata = trusted_metadata(settings)
+        metadata["LOCAL_PLAN_STAGE"] = os.environ["LOCAL_PLAN_STAGE"]
         command = (sys.executable, "-I", "-S", str(Path(__file__).resolve()), "local-loaded", ready,
                    json.dumps(metadata), json.dumps(mapping), *command)
     os.execvp("op", ["op", "run", "--environment", environment, "--", *command])
