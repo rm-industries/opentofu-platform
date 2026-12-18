@@ -30,13 +30,14 @@ if [[ "$CREDENTIAL_PROFILE" == example ]]; then export SERVICE_TOKEN="service-$r
 export CLOUDFLARE_API_TOKEN="cloudflare-$role" GITHUB_APP_ID="app-$role" GITHUB_APP_INSTALLATION_ID="installation-$role"
 if [[ "$role" == plan ]]; then export GITHUB_APP_PRIVATE_KEY_PEM="$(pem cGxhbg==)"; fi
 if [[ "$role" == deploy ]]; then export GITHUB_APP_PRIVATE_KEY_PEM="$(pem ZGVwbG95)"; fi
+if [[ "$CREDENTIAL_PROFILE" == github-repositories ]]; then export FIRST_TOKEN="first-$role" SECOND_TOKEN="second-$role"; fi
 if [[ -n "${OMIT:-}" ]]; then unset "$OMIT"; fi
 exec "$@"
 '''
 
 # The command stands in for OpenTofu and prints only names and non-secret fixture values.
 PROBE = r'''
-for name in OPENTOFU_CREDENTIALS B2_STATE_ACCESS_KEY_ID B2_STATE_SECRET_ACCESS_KEY EXAMPLE_TOKEN SERVICE_TOKEN PRIVATE_DEPLOY_TOKEN TF_CLI_ARGS OP_SERVICE_ACCOUNT_TOKEN GH_TOKEN GITHUB_TOKEN AWS_SESSION_TOKEN R2_STATE_ACCESS_KEY_ID \
+for name in TF_VAR_first TF_VAR_second OPENTOFU_CREDENTIALS B2_STATE_ACCESS_KEY_ID B2_STATE_SECRET_ACCESS_KEY EXAMPLE_TOKEN SERVICE_TOKEN PRIVATE_DEPLOY_TOKEN TF_CLI_ARGS OP_SERVICE_ACCOUNT_TOKEN GH_TOKEN GITHUB_TOKEN AWS_SESSION_TOKEN R2_STATE_ACCESS_KEY_ID \
             R2_STATE_SECRET_ACCESS_KEY TOFU_STATE_PASSPHRASE GITHUB_APP_ID GITHUB_APP_INSTALLATION_ID \
             GITHUB_APP_PRIVATE_KEY_PEM CLOUDFLARE_API_TOKEN TF_VAR_cloudflare_zone_id TF_VAR_cloudflare_account_id \
             TF_VAR_github_app_id TF_VAR_github_app_installation_id TF_VAR_github_app_private_key \
@@ -201,6 +202,33 @@ class StackCredentialsTest(unittest.TestCase):
                     **STATE, "CLOUDFLARE_API_TOKEN": f"cloudflare-{environment}",
                     "TF_VAR_cloudflare_zone_id": "fixture-zone",
                 })
+
+    def github_config(self, **variables):
+        config = Path(self.env["PATH"].split(":")[0], "opentofu-client.json")
+        config.write_text(json.dumps({"github_repository_variables": variables}))
+        return str(config)
+
+    def test_repository_supplements_reject_collisions_and_reserved_names(self):
+        for destination, source in (
+            ("TF_VAR_github_app_id", "FIRST_TOKEN"), ("TF_VAR_billing_email", "FIRST_TOKEN"),
+            ("TF_VAR_state_passphrase", "FIRST_TOKEN"), ("TF_VAR_shared_state_passphrase", "FIRST_TOKEN"),
+            ("TF_VAR_cloudflare_zone_id", "FIRST_TOKEN"), ("GH_TOKEN", "FIRST_TOKEN"),
+            ("TF_VAR_first", "GITHUB_APP_ID"), ("TF_VAR_first", "CLOUDFLARE_API_TOKEN"),
+        ):
+            with self.subTest(destination=destination, source=source):
+                config = self.github_config(**{destination: source})
+                result, seen = self.load("github-repositories", "read", OPENTOFU_CLIENT_CONFIG=config)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(seen, {})
+
+    def test_repository_supplements_use_the_app_role(self):
+        config = self.github_config(TF_VAR_first="FIRST_TOKEN", TF_VAR_second="SECOND_TOKEN")
+        for role, store in (("read", "plan"), ("write", "deploy")):
+            result, seen = self.load("github-repositories", role, OPENTOFU_CLIENT_CONFIG=config)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(seen["TF_VAR_first"], f"first-{store}")
+            self.assertEqual(seen["TF_VAR_second"], f"second-{store}")
+            self.assertEqual(seen["TF_VAR_github_app_id"], f"app-{store}")
 
     def test_github_repository_roles_see_only_their_own_app_and_state(self):
         for role, environment, key in (("read", "plan", "cGxhbg=="), ("write", "deploy", "ZGVwbG95")):

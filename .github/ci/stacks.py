@@ -38,6 +38,18 @@ def load_profiles():
     custom = config.get("credential_profiles", {}) if isinstance(config, dict) else None
     if not isinstance(custom, dict):
         raise RegistrationError("Expected a credential_profiles object.")
+    if "github_repository_variables" in config:
+        variables = config["github_repository_variables"]
+        reserved = {"TF_VAR_github_app_id", "TF_VAR_github_app_installation_id", "TF_VAR_github_app_private_key",
+                    "TF_VAR_shared_state_passphrase", "TF_VAR_state_passphrase", "TF_VAR_billing_email",
+                    "TF_VAR_cloudflare_zone_id", "TF_VAR_cloudflare_account_id"}
+        if not isinstance(variables, dict) or not variables or any(
+            not re.fullmatch(r"TF_VAR_[a-zA-Z_][a-zA-Z0-9_]*", destination) or destination in reserved
+            or not provider_variable(source) or source == "CLOUDFLARE_API_TOKEN"
+            for destination, source in variables.items()
+        ):
+            raise RegistrationError("Invalid GitHub repository credential binding.")
+        profiles["github-repositories"]["repository_variables"] = variables
     for name, settings in custom.items():
         if (name in profiles or not re.fullmatch(ID, name) or not isinstance(settings, dict)
                 or set(settings) - {"inputs"} != {"plan_environment", "apply_environment", "variables"}

@@ -158,6 +158,22 @@ class PlanVariablesTest(LocalPlanHarness):
     """The plan GitHub environment's non-secret variables come from the operator's shell or, failing that, from the
     client repository's `tofu-plan` environment through gh."""
 
+    def test_repository_plan_loads_both_supplements_with_app(self):
+        config = self.client / "opentofu-client.json"
+        config.write_text(json.dumps({**json.loads(config.read_text()), "github_repository_variables": {
+            "TF_VAR_first": "FIRST_TOKEN", "TF_VAR_second": "SECOND_TOKEN",
+        }}))
+        (self.folder / "plans.json").write_text(json.dumps({"stacks/github/repositories": {
+            "resource_changes": [], "output_changes": {}, "_check_repository_inputs": True,
+        }}))
+        values = {"FIRST_TOKEN": "first-plan", "SECOND_TOKEN": "second-plan"}
+        result = self.run_plan("github-repositories", ENVIRONMENT, FAKE_OP_EXTRA=json.dumps(values))
+        self.assertEqual(len(self.plans()), 1)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for secret in values.values():
+            self.assertNotIn(secret, result.stdout + result.stderr)
+        self.assertEqual(list(self.temp.iterdir()), [])
+
     def custom_profile(self):
         config = self.client / "opentofu-client.json"
         data = json.loads(config.read_text())

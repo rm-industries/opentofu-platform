@@ -64,6 +64,13 @@ def trusted_metadata(settings):
     return metadata
 
 
+def credential_mapping(settings, stack):
+    if stack == "github-repositories" and "repository_variables" in settings:
+        app = ("GITHUB_APP_ID", "GITHUB_APP_INSTALLATION_ID", "GITHUB_APP_PRIVATE_KEY_PEM")
+        return {**settings["repository_variables"], **{key: key for key in app}}
+    return settings.get("variables")
+
+
 def run(wrapper, *args):
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from stacks import load_profiles
@@ -72,7 +79,7 @@ def run(wrapper, *args):
     github = os.environ["CREDENTIAL_SOURCE"] == "github-environment"
     try:
         settings = load_profiles()[profile]
-        variables = settings.get("variables")
+        variables = credential_mapping(settings, os.environ["STACK_ID"])
     except (KeyError, ValueError, OSError):
         sys.exit("Invalid credential profile.")
     if variables is None:
@@ -90,12 +97,12 @@ def run(wrapper, *args):
     onepassword(json.dumps(metadata), json.dumps(variables), wrapper, *args)
 
 
-def local(profile, environment, ready, *command):
+def local(profile, stack, environment, ready, *command):
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from stacks import load_profiles
 
     settings = load_profiles()[profile]
-    mapping = settings.get("variables")
+    mapping = credential_mapping(settings, stack)
     command = (*command, "mapped" if mapping is not None else "loaded")
     if mapping is not None:
         for source in mapping.values():
