@@ -126,6 +126,9 @@ class SampleClientPlanTest(SampleClientHarness):
             {"env_vars": {"SETTING": {"value": "old-marker"}}},
             {"env_vars": {"SETTING": {"value": "new-marker"}}},
         ))
+        plan["resource_changes"].append(resource(
+            "example_copy.main", ["update"], {"copy": "old-marker"}, {"copy": "new-marker"},
+        ))
         with patch.dict(FIXTURE_PLANS, {WEBSITE_ROOT: lambda: plan}):
             harness, _ = self.plan("example-website")
         summary = (harness.root / "summary.md").read_text()
@@ -430,7 +433,9 @@ class SampleClientPreviewTest(SampleClientPullRequest):
                            {"env_vars": {"SETTING": {"value": "old-marker"}}},
                            {"env_vars": {"SETTING": {"value": "new-marker"}}})
         service["provider_name"] = "registry.opentofu.org/example/example"
-        self.website_plan["resource_changes"].append(service)
+        copy = resource("example_copy.main", ["create"], None, {"copy": "old-marker"})
+        copy["provider_name"] = service["provider_name"]
+        self.website_plan["resource_changes"].extend([copy, service])
 
         def evidence():
             body = self.preview().log("gh")[0][4]

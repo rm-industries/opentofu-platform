@@ -386,7 +386,17 @@ def differences(path, old, new, before_mask, after_mask, unknown, secrets, envir
     yield f"- {code(path or '(resource)')}: {detail}"
 
 
-def render_change(resource):
+def plan_secrets(resources):
+    secrets = set()
+    for resource in resources:
+        change = resource["change"]
+        for side in ("before", "after"):
+            for mask in ("before_sensitive", "after_sensitive"):
+                secrets.update(marked_values(change.get(side), change.get(mask, False)))
+    return secrets
+
+
+def render_change(resource, secrets=None):
     change = resource["change"]
     actions = tuple(change["actions"])
     before, after = change.get("before") or {}, change.get("after") or {}
@@ -398,7 +408,8 @@ def render_change(resource):
         "cloudflare_dns_record", "cloudflare_account_token", ORGANIZATION_SETTINGS,
     }:
         masks = (change.get("before_sensitive", False), change.get("after_sensitive", False))
-        secrets = {item for side in (before, after) for mask in masks for item in marked_values(side, mask)}
+        if secrets is None:
+            secrets = plan_secrets([resource])
         lines.extend(differences("", before, after, *masks, unknown, secrets))
         return "\n".join(lines)
     ruleset = resource["type"] == "github_repository_ruleset"

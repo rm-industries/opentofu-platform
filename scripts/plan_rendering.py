@@ -388,7 +388,7 @@ HOSTING_RENDERERS = {
 
 
 def render(filename, purpose="preview", profile="cloudflare-zone"):
-    from reviewed_plan import bound_unknowns, render_change
+    from reviewed_plan import bound_unknowns, plan_secrets, render_change
     from stack_profiles import profile_settings
 
     settings = profile_settings(profile)
@@ -408,7 +408,9 @@ def render(filename, purpose="preview", profile="cloudflare-zone"):
     ):
         raise PreviewError("The plan is incomplete or contains output changes.")
     rendered = 0
-    for resource in plan.get("resource_changes", []):
+    resources = plan.get("resource_changes", [])
+    secrets = plan_secrets(resources)
+    for resource in resources:
         change = resource["change"]
         actions = tuple(change["actions"])
         if change.get("importing") or resource.get("previous_address") or resource.get("deposed"):
@@ -427,7 +429,7 @@ def render(filename, purpose="preview", profile="cloudflare-zone"):
         if purpose != "verify" and actions in ACTIONS and (
             resource["type"] != resource_type or len(actions) == 2
         ):
-            lines.extend(["", render_change(resource)])
+            lines.extend(["", render_change(resource, secrets)])
             rendered += 1
             continue
         if github and purpose != "verify" and actions in ACTIONS:
@@ -436,7 +438,7 @@ def render(filename, purpose="preview", profile="cloudflare-zone"):
             if (
                 actions == ("update",) and any(before.get(key) != after.get(key) for key in new_fields)
             ):
-                lines.extend(["", render_change(resource)])
+                lines.extend(["", render_change(resource, secrets)])
                 rendered += 1
                 continue
         if resource["mode"] != "managed" or resource["type"] != resource_type or actions not in ACTIONS:

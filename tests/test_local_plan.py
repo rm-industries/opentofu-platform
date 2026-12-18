@@ -89,6 +89,12 @@ class LocalPlanTest(LocalPlanHarness):
         from test_website_hosting_plan import resource
 
         plan = creation_plan()
+        unchanged = {"env_vars": {"STATIC": {"value": "static-marker"}}}
+        plan["resource_changes"].extend([
+            resource("example_copy.main", ["update"], {"copy": "old-marker"},
+                     {"copy": "new-marker", "other": "static-marker"}),
+            resource("render_web_service.static", ["no-op"], unchanged, unchanged),
+        ])
         plan["resource_changes"].append(resource(
             "render_web_service.example", ["update"],
             {"env_vars": {"SETTING": {"value": "old-marker"}}},
