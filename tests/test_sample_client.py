@@ -509,6 +509,22 @@ class SampleClientRegistrationTest(SampleClientPullRequest):
             'resource "example_widget" "main" {}\n'
         )
 
+    def test_push_only_widget_allows_manual_plan_but_stops_apply_before_credentials(self):
+        config = self.origin / "opentofu-client.json"
+        settings = json.loads(config.read_text())
+        settings["deployment"] = {"default": "automatic", "stacks": {"widgets": "push-only"}}
+        config.write_text(json.dumps(settings))
+        main = self.harness("workflow_dispatch", self.merge)
+        main.client = self.origin
+        main.gh_responses = {f"repos/{REPOSITORY}/branches/main": {"commit": {"sha": self.merge}}}
+        main.plans["stacks/widgets"] = repositories_plan()
+        main.call(CALLERS / "opentofu-plan.yml", "plan", inputs={"stack_id": "widgets"})
+        with self.assertRaisesRegex(WorkflowError, "push-only"):
+            main.call(CALLERS / "opentofu-apply.yml", "apply", inputs={
+                "stack_id": "widgets", "plan_run_id": "7002", "plan_artifact_id": "901",
+                "verify_credentials_only": False, "allow_delete": True})
+        self.assertNotIn(self.apply_environment, {job[2] for job in main.jobs})
+
     def test_new_provider_registration_through_reviewed_apply_and_verification(self):
         from html import unescape
 
