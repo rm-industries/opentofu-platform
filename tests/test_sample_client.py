@@ -119,6 +119,21 @@ class SampleClientPlanTest(SampleClientHarness):
         outputs = harness.call(CALLERS / "opentofu-plan.yml", "plan", inputs={"stack_id": stack_id})
         return harness, outputs
 
+    def test_environment_summary_and_logs(self):
+        plan = staging_plan()
+        plan["resource_changes"].append(resource(
+            "render_web_service.example", ["update"],
+            {"env_vars": {"SETTING": {"value": "old-marker"}}},
+            {"env_vars": {"SETTING": {"value": "new-marker"}}},
+        ))
+        with patch.dict(FIXTURE_PLANS, {WEBSITE_ROOT: lambda: plan}):
+            harness, _ = self.plan("example-website")
+        summary = (harness.root / "summary.md").read_text()
+        self.assertIn("SETTING", summary)
+        for output in [summary, *(path.read_text() for path in harness.root.glob("*.log"))]:
+            self.assertNotIn("old-marker", output)
+            self.assertNotIn("new-marker", output)
+
     def test_every_registered_stack_is_selected_planned_and_classified(self):
         harness, outputs = self.plan()
         self.assertEqual(outputs["count"], "4")
@@ -380,6 +395,52 @@ class SampleClientPreviewTest(SampleClientPullRequest):
                          {("fixture-plan-environment", "fixture-plan-token")})
         self.assertEqual({environment for name, job, environment, _ in harness.jobs
                           if (name, job) == ("opentofu-preview-pr.yml", "plan")}, {"tofu-plan"})
+
+    def test_environment_changes(self):
+        from reviewed_plan import render_change
+
+        old = {"env_vars": {"SETTING": {"value": "old-marker"}}}
+        new = {"env_vars": {"SETTING": {"value": "new-marker"}}}
+        for actions, before, after, status in (
+            (["create"], None, new, "added"),
+            (["update"], old, new, "changed"),
+            (["update"], old, {"env_vars": {}}, "removed"),
+            (["delete"], old, None, "removed"),
+            (["delete", "create"], old, new, "changed"),
+        ):
+            with self.subTest(actions=actions, status=status):
+                summary = render_change({"address": "render_web_service.example", "type": "render_web_service",
+                                         "change": {"actions": actions, "before": before, "after": after}})
+                self.assertNotIn("marker", summary)
+                self.assertIn('SETTING&quot;</code>: ' + status, summary)
+
+    def test_environment_fallback_and_copies(self):
+        from reviewed_plan import render_change
+
+        change = resource("render_web_service.example", ["update"], {"config": None},
+                          {"config": {"env_vars": {"SETTING": {"value": "fixture-marker"}}},
+                           "copy": "fixture-marker"})
+        summary = render_change(change)
+        self.assertNotIn("marker", summary)
+        self.assertEqual(summary.count("_sensitive_"), 2)
+
+    def test_environment_preview_binds_hidden_values(self):
+        self.website_plan = staging_plan()
+        service = resource("render_web_service.example", ["update"],
+                           {"env_vars": {"SETTING": {"value": "old-marker"}}},
+                           {"env_vars": {"SETTING": {"value": "new-marker"}}})
+        service["provider_name"] = "registry.opentofu.org/example/example"
+        self.website_plan["resource_changes"].append(service)
+
+        def evidence():
+            body = self.preview().log("gh")[0][4]
+            self.assertIn("SETTING", body)
+            self.assertNotIn("marker", body)
+            return json.loads(re.search(r"<!-- opentofu-evidence (.*) -->", body)[1])["stacks"]
+
+        original = evidence()
+        service["change"]["after"]["env_vars"]["SETTING"]["value"] = "other-marker"
+        self.assertNotEqual(original, evidence())
 
     def test_delete_hides_unmarked_copy_of_sensitive_input(self):
         from reviewed_plan import render_change
