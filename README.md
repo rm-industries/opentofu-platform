@@ -337,6 +337,14 @@ environments within a role. Plan and apply environment names must be disjoint ac
 profiles. Built-in names are reserved. A proposed new stack can use a custom profile only
 through the trusted default.
 
+For an existing root that reads `var.state_passphrase`, add
+`"state_passphrase_alias": "TF_VAR_state_passphrase"` alongside `variables` in its
+custom credential profile. Local plans and both CI roles then supply the same
+`TOFU_STATE_PASSPHRASE` under that name and the default `TF_VAR_shared_state_passphrase`.
+Keep the existing secret and encryption configuration. No state migration is needed.
+This is the only supported alias. Both destinations and the state secret are
+reserved and cannot be used in provider mappings.
+
 Optional policy presets in `opentofu-client.json` add restrictions to any number of
 profiles. Land policy edits separately from stack changes. For example, add these keys
 alongside `credential_profiles` to restrict tokens and elevate visibility changes.

@@ -158,13 +158,13 @@ class PlanVariablesTest(LocalPlanHarness):
     """The plan GitHub environment's non-secret variables come from the operator's shell or, failing that, from the
     client repository's `tofu-plan` environment through gh."""
 
-    def custom_profile(self):
+    def custom_profile(self, **settings):
         config = self.client / "opentofu-client.json"
         data = json.loads(config.read_text())
         data["credential_profiles"] = {"example": {
             "plan_environment": "example-plan", "apply_environment": "example-apply",
             "inputs": ["TF_VAR_cloudflare_zone_id"],
-            "variables": {"EXAMPLE_TOKEN": "SERVICE_TOKEN"},
+            "variables": {"EXAMPLE_TOKEN": "SERVICE_TOKEN"}, **settings,
         }}
         config.write_text(json.dumps(data))
         registry = self.client / "opentofu-stacks.json"
@@ -173,7 +173,7 @@ class PlanVariablesTest(LocalPlanHarness):
         registry.write_text(json.dumps(stacks))
 
     def test_custom_plan_environment_and_mapping(self):
-        self.custom_profile()
+        self.custom_profile(state_passphrase_alias="TF_VAR_state_passphrase")
         for variables in ({"R2_STATE_ENDPOINT": "https://r2.example.com"},
                           {"B2_STATE_ENDPOINT": "https://b2.example.com", "B2_STATE_REGION": "us-west-004"}):
             with self.subTest(variables=variables):
@@ -182,6 +182,7 @@ class PlanVariablesTest(LocalPlanHarness):
                     **self.github_environment({**variables, "CLOUDFLARE_ZONE_ID": ZONE}, "example-plan"),
                     FAKE_OP_EXTRA=json.dumps({"SERVICE_TOKEN": "fixture-plan-token", "DEPLOY_TOKEN": "private"}))
                 self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertTrue(self.plans()[-1]["state_alias"])
                 self.assertEqual(self.plans()[-1]["zone_id"], ZONE)
                 self.assertEqual(self.plans()[-1]["state_endpoint"], next(iter(variables.values())))
                 self.assertIn("**Create**", result.stdout)

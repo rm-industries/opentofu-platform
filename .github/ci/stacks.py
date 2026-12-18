@@ -40,16 +40,17 @@ def load_profiles():
         raise RegistrationError("Expected a credential_profiles object.")
     for name, settings in custom.items():
         if (name in profiles or not re.fullmatch(ID, name) or not isinstance(settings, dict)
-                or set(settings) - {"inputs"} != {"plan_environment", "apply_environment", "variables"}
+                or set(settings) - {"inputs", "state_passphrase_alias"} != {"plan_environment", "apply_environment", "variables"}
                 or not all(isinstance(settings[key], str) and re.fullmatch(ID, settings[key])
                            for key in ("plan_environment", "apply_environment"))
+                or ("state_passphrase_alias" in settings and settings["state_passphrase_alias"] != "TF_VAR_state_passphrase")
                 or not isinstance(settings["variables"], dict)):
             raise RegistrationError("Invalid credential profile or built-in override.")
         for destination, source in settings["variables"].items():
             if not provider_variable(source) or not (
                 provider_variable(destination)
                 or (re.fullmatch(r"TF_VAR_[a-zA-Z_][a-zA-Z0-9_]*", destination)
-                    and destination != "TF_VAR_shared_state_passphrase")
+                    and destination not in {"TF_VAR_shared_state_passphrase", "TF_VAR_state_passphrase"})
             ):
                 raise RegistrationError("Invalid provider credential variable.")
         inputs = settings.get("inputs", [])

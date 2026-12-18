@@ -1,6 +1,7 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -40,7 +41,7 @@ for name in OPENTOFU_CREDENTIALS B2_STATE_ACCESS_KEY_ID B2_STATE_SECRET_ACCESS_K
             R2_STATE_SECRET_ACCESS_KEY TOFU_STATE_PASSPHRASE GITHUB_APP_ID GITHUB_APP_INSTALLATION_ID \
             GITHUB_APP_PRIVATE_KEY_PEM CLOUDFLARE_API_TOKEN TF_VAR_cloudflare_zone_id TF_VAR_cloudflare_account_id \
             TF_VAR_github_app_id TF_VAR_github_app_installation_id TF_VAR_github_app_private_key \
-            ORGANIZATION_BILLING_EMAIL TF_VAR_billing_email; do
+            ORGANIZATION_BILLING_EMAIL TF_VAR_billing_email TF_VAR_state_passphrase; do
   if [[ -n "${!name:-}" ]]; then printf '%s=%s\0' "$name" "${!name}"; fi
 done
 printf 'AWS_ACCESS_KEY_ID=%s\0AWS_SECRET_ACCESS_KEY=%s\0AWS_ENDPOINT_URL_S3=%s\0AWS_REGION=%s\0' \
@@ -99,15 +100,83 @@ class StackCredentialsTest(unittest.TestCase):
                                 env=env, capture_output=True, text=True)
         return result, dict(item.split("=", 1) for item in result.stdout.split("\0") if item)
 
-    def mapped(self, destination="EXAMPLE_TOKEN", role="read", inputs=None, **overrides):
+    def write_profile(self, destination="EXAMPLE_TOKEN", source="SERVICE_TOKEN", settings=None):
         config = Path(self.env["PATH"].split(":")[0], "opentofu-client.json")
         config.write_text(json.dumps({"credential_profiles": {"example": {
             "plan_environment": "example-plan", "apply_environment": "example-apply",
-            **({"inputs": inputs} if inputs is not None else {}),
-            "variables": {destination: "SERVICE_TOKEN"},
+            "variables": {destination: source}, **(settings or {}),
         }}}))
+        return config
+
+    def mapped(self, destination="EXAMPLE_TOKEN", role="read", inputs=None, settings=None, source="SERVICE_TOKEN", **overrides):
+        if inputs is not None:
+            settings = {**(settings or {}), "inputs": inputs}
+        config = self.write_profile(destination, source, settings)
         return self.load("example", role, STACK_ID="example-site", OPENTOFU_CLIENT_CONFIG=str(config),
                          **overrides)
+
+    def test_state_alias_uses_the_role_state_secret(self):
+        for role in ("read", "write"):
+            result, seen = self.mapped(role=role, settings={"state_passphrase_alias": "TF_VAR_state_passphrase"},
+                                       TF_VAR_state_passphrase="stale")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(seen["TF_VAR_state_passphrase"], "fixture-passphrase")
+            self.assertNotIn("fixture-passphrase", result.stderr)
+
+    def test_state_alias_rejects_other_targets_and_missing_or_remapped_secrets(self):
+        for options in (
+            {"settings": {"state_passphrase_alias": "TF_VAR_other"}},
+            {"settings": {"state_passphrase_alias": "TF_VAR_state_passphrase"}, "OMIT": "TOFU_STATE_PASSPHRASE"},
+            {"source": "TOFU_STATE_PASSPHRASE"},
+        ):
+            result, seen = self.mapped(**options)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(seen, {})
+            self.assertNotIn("fixture-passphrase", result.stderr)
+
+    @unittest.skipUnless(shutil.which("tofu"), "requires OpenTofu")
+    def test_alias_reads_existing_encrypted_state_without_changes(self):
+        root = Path(self.env["PATH"].split(":")[0])
+        config = root / "opentofu-client.json"
+        (root / "main.tf").write_text('''
+variable "shared_state_passphrase" {
+  sensitive = true
+}
+terraform {
+  encryption {
+    key_provider "pbkdf2" "existing" {
+      passphrase = var.shared_state_passphrase
+    }
+    method "aes_gcm" "existing" {
+      keys = key_provider.pbkdf2.existing
+    }
+    state {
+      method   = method.aes_gcm.existing
+      enforced = true
+    }
+  }
+}
+resource "terraform_data" "example" {
+  input = "example-site"
+}
+''')
+        env = {**self.env, "OPENTOFU_CLIENT_CONFIG": str(config), "CREDENTIAL_PROFILE": "example",
+               "STACK_ID": "example-site"}
+        for role, args in (("write", ["apply", "-auto-approve"]), ("read", ["plan", "-detailed-exitcode"]),
+                           ("write", ["plan", "-detailed-exitcode"])):
+            alias = args[0] == "plan"
+            settings = {"state_passphrase_alias": "TF_VAR_state_passphrase"} if alias else {}
+            self.write_profile(settings=settings)
+            if alias:
+                tf = root / "main.tf"
+                tf.write_text(tf.read_text().replace("shared_state_passphrase", "state_passphrase"))
+            environment = "ex-ci-plan" if role == "read" else "ex-ci-deploy"
+            result = subprocess.run(["bash", str(WRAPPER), role, "tofu", *args, "-input=false", "-no-color"],
+                                    cwd=root, capture_output=True, text=True,
+                                    env={**env, "OP_ENVIRONMENT_ID": environment, "EXPECTED_ENVIRONMENT": environment})
+            self.assertNotIn("fixture-passphrase", result.stdout + result.stderr)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("encrypted_data", json.loads((root / "terraform.tfstate").read_text()))
 
     def test_trusted_zone_is_scoped_to_the_selected_role(self):
         for role, environment in (("read", "plan"), ("write", "deploy")):
@@ -180,7 +249,7 @@ class StackCredentialsTest(unittest.TestCase):
 
     def test_mapping_rejects_execution_controls_and_invalid_names(self):
         for name in ("PATH", "BASH_ENV", "TF_CLI_ARGS", "AWS_ACCESS_KEY_ID", "GITHUB_TOKEN",
-                     "LD_PRELOAD", "PYTHONPATH", "BAD-NAME", "TF_VAR_shared_state_passphrase"):
+                     "LD_PRELOAD", "PYTHONPATH", "BAD-NAME", "TF_VAR_shared_state_passphrase", "TF_VAR_state_passphrase"):
             with self.subTest(name=name):
                 result, seen = self.mapped(name)
                 self.assertNotEqual(result.returncode, 0)
