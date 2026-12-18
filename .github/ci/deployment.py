@@ -185,8 +185,11 @@ def check_policy(policy):
         return
     if policy not in settings.apply_policies:
         raise DeploymentError(settings.unsupported_apply)
-    if event == "workflow_dispatch" and deployment_mode() == "push-only":
-        raise DeploymentError("Deployment mode is push-only.")
+    if event == "workflow_dispatch":
+        mode = deployment_mode()
+        # Plan-only artifacts can be validated. The final mode gate still prevents apply.
+        if mode != "plan-only":
+            require_event(mode, event)
     if event == "push" or policy == "routine" and settings.manual_apply:
         return
     if not settings.manual_apply:
@@ -305,8 +308,11 @@ def deployment_mode():
 
 
 def check_mode():
-    mode = deployment_mode()
-    if os.environ["GITHUB_EVENT_NAME"] not in MODES[mode]:
+    require_event(deployment_mode(), os.environ["GITHUB_EVENT_NAME"])
+
+
+def require_event(mode, event):
+    if event not in MODES[mode]:
         raise DeploymentError(f"Deployment mode is {mode}. Check the client deployment settings.")
 
 
