@@ -78,7 +78,9 @@ def load_profiles():
         if (not isinstance(name, str) or name == "github-organization"
                 or "github_repository_variables" not in config):
             raise RegistrationError("Invalid GitHub repository stack.")
-        selected = load_stacks(profiles).get(name)
+        registered = load_stacks(profiles)
+        validate_bindings(registered)
+        selected = registered.get(name)
         if not selected or selected["credential_profile"] != "github-repositories":
             raise RegistrationError("Invalid GitHub repository stack.")
         profiles["github-repositories"]["repository_stack"] = selected

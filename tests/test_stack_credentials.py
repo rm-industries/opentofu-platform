@@ -296,18 +296,34 @@ resource "terraform_data" "example" {
                         GITLAB_TOKEN="inherited")
         for name in ("missing", ORGANIZATION_STACK, "other", None):
             config.write_text(json.dumps({**data, "github_repository_stack": name}))
-            result, seen = self.load("github-repositories", "read", STACK_ID="example-repositories")
+            result, seen = self.load("github-repositories", "read", STACK_ID="example-repositories",
+                                     STACK_ROOT="stacks/example-repositories")
             self.assertNotEqual(result.returncode, 0, name)
             self.assertEqual(seen, {})
         name = "example-repositories"
         config.write_text(json.dumps({**data, "github_repository_stack": name}))
+        registry = root / "opentofu-stacks.json"
+        for field in ("root", "state_identity"):
+            alias = {**stacks[name], field: stacks[ORGANIZATION_STACK][field]}
+            registry.write_text(json.dumps({**stacks, name: alias}))
+            result, seen = self.load("github-repositories", "read", STACK_ID=name, STACK_ROOT=alias["root"])
+            self.assertNotEqual(result.returncode, 0, field)
+            self.assertEqual(seen, {})
+        registry.write_text(json.dumps(stacks))
+        path = stacks[name]["root"]
+        for metadata in ({}, {"STACK_DIR": "stacks/other"},
+                         {"STACK_ROOT": path, "STACK_DIR": "stacks/other"},
+                         {"STACK_ROOT": "stacks/other", "STACK_DIR": path}):
+            result, seen = self.load("github-repositories", "read", STACK_ID=name, **metadata)
+            self.assertNotEqual(result.returncode, 0, metadata)
+            self.assertEqual(seen, {})
         for profile, path in (("cloudflare-zone", "stacks/example-repositories"),
                               ("github-repositories", "stacks/other")):
             result, seen = self.load(profile, "read", STACK_ID=name, STACK_ROOT=path)
             self.assertNotEqual(result.returncode, 0)
             self.assertEqual(seen, {})
         for role, store, key in (("read", "plan", "cGxhbg=="), ("write", "deploy", "ZGVwbG95")):
-            result, seen = self.load("github-repositories", role, STACK_ID=name)
+            result, seen = self.load("github-repositories", role, STACK_ID=name, STACK_ROOT=stacks[name]["root"])
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(seen, {
                 **STATE, "TF_VAR_first": f"first-{store}", "TF_VAR_second": f"second-{store}",
@@ -323,12 +339,12 @@ resource "terraform_data" "example" {
                 "SECOND_TOKEN": f"second-{store}", "MIRROR_TOKEN": f"mirror-{store}",
                 "PRIVATE_DEPLOY_TOKEN": "forbidden",
             }
-            result, github_seen = self.load("github-repositories", role, STACK_ID=name,
+            result, github_seen = self.load("github-repositories", role, STACK_ID=name, STACK_DIR=stacks[name]["root"],
                                             CREDENTIAL_SOURCE="github-environment",
                                             OPENTOFU_CREDENTIALS=json.dumps(values))
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(github_seen, seen)
-            result, seen = self.load("github-repositories", role, STACK_ID=name, OMIT="MIRROR_TOKEN")
+            result, seen = self.load("github-repositories", role, STACK_ID=name, STACK_ROOT=stacks[name]["root"], OMIT="MIRROR_TOKEN")
             self.assertNotEqual(result.returncode, 0)
             self.assertEqual(seen, {})
             self.assertNotIn(f"first-{store}", result.stderr)

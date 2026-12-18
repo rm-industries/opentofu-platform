@@ -73,8 +73,8 @@ def credential_mapping(profiles, profile, stack):
     if stack != (selected["id"] if selected else "github-repositories"):
         return settings.get("variables")
     if selected:
-        if (profile != selected["credential_profile"]
-                or os.environ.get("STACK_ROOT", selected["root"]) != selected["root"]):
+        roots = {os.environ[key] for key in ("STACK_ROOT", "STACK_DIR") if key in os.environ}
+        if profile != selected["credential_profile"] or roots != {selected["root"]}:
             sys.exit("Invalid repository stack credentials.")
     if "repository_variables" in settings:
         app = ("GITHUB_APP_ID", "GITHUB_APP_INSTALLATION_ID", "GITHUB_APP_PRIVATE_KEY_PEM")
