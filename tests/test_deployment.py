@@ -168,6 +168,17 @@ class DeploymentTest(unittest.TestCase):
                 with self.assertRaises(DEPLOY.DeploymentError):
                     DEPLOY.ready(temp)
 
+    def test_push_only_rejects_dispatch_even_with_delete_confirmation(self):
+        config = Path(os.environ["OPENTOFU_CLIENT_ROOT"]) / "client.json"
+        config.write_text(json.dumps({"deployment": {"default": "automatic", "stacks": {STACK: "push-only"}}}))
+        for policy in ("routine", "delete"):
+            for attempt in ("1", "2"):
+                with self.subTest(policy=policy, attempt=attempt), patch.dict(
+                    os.environ, OPENTOFU_CLIENT_CONFIG=str(config), STACK_ID=STACK,
+                    GITHUB_EVENT_NAME="workflow_dispatch", ALLOW_DELETE="true", GITHUB_RUN_ATTEMPT=attempt,
+                ), self.assertRaisesRegex(DEPLOY.DeploymentError, "push-only"):
+                    DEPLOY.check_policy(policy)
+
     def test_manual_delete_requires_explicit_opt_in_for_this_dispatch(self):
         self.metadata["policy"] = "delete"
         for attempt, allowed, accepted in (("1", "false", False), ("1", "true", True), ("2", "true", False)):
@@ -191,7 +202,7 @@ class DeploymentTest(unittest.TestCase):
                 clock.fromisoformat.side_effect = datetime.fromisoformat
                 clock.now.return_value = NOW
                 config = Path(temp, "client.json")
-                config.write_text(json.dumps({"deployment": {"default": "automatic"}}))
+                config.write_text(json.dumps({"deployment": {"default": "push-only"}}))
                 os.environ["OPENTOFU_CLIENT_CONFIG"] = str(config)
                 DEPLOY.fetch(temp, NOW)
                 with self.assertRaisesRegex(DEPLOY.DeploymentError, "no comparable fingerprint"):
@@ -211,7 +222,11 @@ class DeploymentGateTest(unittest.TestCase):
             config.write_text(json.dumps({"deployment": {"default": "automatic", "stacks": {"typo": "manual"}}}))
             with self.assertRaisesRegex(DEPLOY.DeploymentError, "typo"):
                 DEPLOY.gate(results)
-            config.write_text(json.dumps({"deployment": {"default": "automatic", "stacks": {other: "plan-only"}}}))
+            for default in ("manual", "plan-only"):
+                with self.subTest(default=default), self.assertRaisesRegex(DEPLOY.DeploymentError, "restrict"):
+                    config.write_text(json.dumps({"deployment": {"default": default, "stacks": {STACK: "push-only"}}}))
+                    DEPLOY.gate(results)
+            config.write_text(json.dumps({"deployment": {"default": "automatic", "stacks": {STACK: "push-only", other: "plan-only"}}}))
             for invalid in (None, '["no-changes","false","83"]', '["routine","false","83"]', '["blocked","","83"]', '["routine","true",""]'):
                 if invalid:
                     (results / f"{other}.json").write_text(invalid)
