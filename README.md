@@ -14,6 +14,28 @@ The platform holds the shared CI code that turns a client's OpenTofu plans into 
 
 Client repositories run this code through the platform's reusable workflows, pinned to a release tag.
 
+## Repository modules
+
+Use `modules/github-repository` for GitHub alone. Set `default_branch_protection = {}` to
+require pull requests and block deletion and force pushes on the default branch.
+Set `github_actions_checks` inside that object to require named GitHub Actions checks.
+Branches must then be up to date unless you set `require_up_to_date = false`.
+Omitting protection leaves branch rules unmanaged.
+
+Use `modules/github-repository-with-gitlab` when the root also pins and configures
+`gitlabhq/gitlab`. Both paths share the same GitHub resources through relative
+symlinks. Fetch the full Git package with a pinned `//modules/...` source and
+use a checkout that preserves symlinks. Neither path adds a nested module.
+
+Set `gitlab_backup = { namespace_id = 42 }` to provision a private project and
+publish its HTTPS clone URL as the GitHub Actions variable `GITLAB_REPOSITORY_URL`.
+The caller supplies the sync workflow and credentials. The project name defaults
+to the repository name and its path defaults to the project name. Override
+`name` or `path` for an existing destination. Import existing projects and variables
+before applying. Set `sync_enabled = false` within the object to retain the
+project and override any inherited URL with an empty value. Removing backup
+configuration while the project is managed triggers its destruction guard.
+
 ## Calling the workflows
 
 The sample client calls four workflows. Scheduled drift reporting is optional. Copy the callers from [`examples/client/.github/workflows`](examples/client/.github/workflows) and keep the plan and preview callers at the paths shown: the reviewed-apply and merge-approval checks look for runs of those caller files.
