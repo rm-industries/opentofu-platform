@@ -116,6 +116,29 @@ class StackCredentialsTest(unittest.TestCase):
         return self.load("example", role, STACK_ID="example-site", OPENTOFU_CLIENT_CONFIG=str(config),
                          **overrides)
 
+    def test_allowed_stack_credentials_require_exact_metadata(self):
+        binding = {"root": "stacks/site", "state_identity": "site"}
+        metadata = {"STACK_ROOT": "stacks/site", "STATE_IDENTITY": "site"}
+        settings = {"allowed_stacks": {"example-site": binding}}
+        result, seen = self.mapped(settings=settings, **metadata)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(seen["EXAMPLE_TOKEN"], "service-plan")
+        for change in ({"STACK_ROOT": "stacks/other"}, {"STACK_DIR": "stacks/other"},
+                       {"STATE_IDENTITY": "other"}, {"STATE_IDENTITY": ""}):
+            result, seen = self.mapped(settings=settings, **{**metadata, **change})
+            self.assertNotEqual(result.returncode, 0, change)
+            self.assertEqual(seen, {})
+
+    def test_invalid_allowed_stacks_fail_closed(self):
+        binding = {"root": "stacks/site", "state_identity": "site"}
+        for allowed in (None, [], {}, {"other": binding}, {"example-site": None},
+                        {"example-site": {**binding, "extra": True}},
+                        {"example-site": binding, "other": {**binding, "state_identity": 1}}):
+            result, seen = self.mapped(settings={"allowed_stacks": allowed},
+                                       STACK_ROOT="stacks/site", STATE_IDENTITY="site")
+            self.assertNotEqual(result.returncode, 0, allowed)
+            self.assertEqual(seen, {})
+
     def test_state_alias_uses_the_role_state_secret(self):
         for role in ("read", "write"):
             result, seen = self.mapped(role=role, settings={"state_passphrase_alias": "TF_VAR_state_passphrase"},

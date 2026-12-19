@@ -110,6 +110,7 @@ jobs:
       PREVIEW_BASE: ${{ needs.gate.outputs.base }}
       PREVIEW_MERGE: ${{ needs.gate.outputs.merge }}
       STACK_ID: ${{ matrix.id }}
+      STATE_IDENTITY: ${{ matrix.state_identity }}
       STACK_ROOT: ${{ matrix.root }}
       CREDENTIAL_PROFILE: ${{ matrix.credential_profile }}
       # The registry and client configuration come from main, never from the proposed test merge.

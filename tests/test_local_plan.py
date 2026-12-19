@@ -201,8 +201,27 @@ class PlanVariablesTest(LocalPlanHarness):
         stacks[STACK]["credential_profile"] = "example"
         registry.write_text(json.dumps(stacks))
 
+    def test_default_profile_rejects_registry_rebinding(self):
+        self.custom_profile(allowed_stacks={
+            STACK: {"root": STACK_ROOT, "state_identity": "website-hosting-example-com"},
+        })
+        config = self.client / "opentofu-client.json"
+        data = json.loads(config.read_text())
+        data["stack_defaults"] = {"credential_profile": "example"}
+        config.write_text(json.dumps(data))
+        registry = self.client / "opentofu-stacks.json"
+        entry = {"root": STACK_ROOT, "state_identity": "website-hosting-example-com"}
+        (self.client / "stacks/other").mkdir()
+        for name, change in (("other", {}), (STACK, {"root": "stacks/other"}),
+                             (STACK, {"state_identity": "other"})):
+            registry.write_text(json.dumps({name: {**entry, **change}}))
+            result = self.run_plan(name, ENVIRONMENT)
+            self.assertIn("Invalid OpenTofu stack registry", result.stderr)
+
     def test_custom_plan_environment_and_mapping(self):
-        self.custom_profile(state_passphrase_alias="TF_VAR_state_passphrase")
+        self.custom_profile(state_passphrase_alias="TF_VAR_state_passphrase", allowed_stacks={
+            STACK: {"root": STACK_ROOT, "state_identity": "website-hosting-example-com"},
+        })
         for variables in ({"R2_STATE_ENDPOINT": "https://r2.example.com"},
                           {"B2_STATE_ENDPOINT": "https://b2.example.com", "B2_STATE_REGION": "us-west-004"}):
             with self.subTest(variables=variables):
