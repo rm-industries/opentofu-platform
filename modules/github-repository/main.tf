@@ -1,11 +1,3 @@
-terraform {
-  required_providers {
-    github = {
-      source = "integrations/github"
-    }
-  }
-}
-
 variable "repository" {
   description = "GitHub settings for a single repository."
   type = object({
