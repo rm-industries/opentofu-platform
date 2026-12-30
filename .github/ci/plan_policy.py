@@ -66,7 +66,8 @@ def rollout_policy(plan, profile="cloudflare-zone"):
         if ("allowed_types" in rules and kind not in rules["allowed_types"]
                 or "allowed_addresses" in rules and address not in rules["allowed_addresses"]):
             return "blocked"
-        if "delete" in change["actions"] and address in rules.get("prevent_destroy", []):
+        if ("delete" in change["actions"] and address in rules.get("prevent_destroy", [])
+                or "create" in change["actions"] and address in rules.get("prevent_create", [])):
             return "blocked"
         before, after = change.get("before"), change.get("after")
         roles = rules.get("token_roles", {}).get(kind)
