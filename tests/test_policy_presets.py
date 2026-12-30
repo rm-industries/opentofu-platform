@@ -28,9 +28,9 @@ class PolicyPresetTests(unittest.TestCase):
             "profile_policies": {"example": "restricted"},
         }
 
-    def policy(self, before, after, kind="example_token", actions=None, unknown=None):
+    def policy(self, before, after, kind="example_token", actions=None, unknown=None, address=None):
         self.path.write_text(json.dumps(self.config))
-        resource = {"type": kind, "address": kind + ".main", "mode": "managed",
+        resource = {"type": kind, "address": address or kind + ".main", "mode": "managed",
                     "change": {"actions": actions or ["update"], "before": before, "after": after,
                                "after_unknown": unknown or {}}}
         return rollout_policy({"resource_changes": [resource]}, "example")
@@ -66,6 +66,27 @@ class PolicyPresetTests(unittest.TestCase):
                     with self.assertRaises(deployment.DeploymentError):
                         deployment.check_policy(result)
 
+    def test_adopted_address_cannot_be_created_or_replaced(self):
+        self.rules["prevent_create"] = ["example_bucket.state"]
+        bucket = {"name": "example"}
+        self.assertEqual(self.policy(None, bucket, "example_bucket", ["create"], address="example_bucket.state"), "blocked")
+        self.assertEqual(self.policy(None, bucket, "example_bucket", ["create"]), "routine")
+        self.assertEqual(self.policy(bucket, {"name": "new"}, "example_bucket", ["update"],
+                                     address="example_bucket.state"), "routine")
+        for actions in (["delete", "create"], ["create", "delete"]):
+            with self.subTest(actions=actions):
+                self.assertEqual(self.policy(
+                    bucket, bucket, "example_bucket", actions, address="example_bucket.state"), "blocked")
+
+    def test_scope_can_require_an_absent_or_null_attribute(self):
+        self.rules["scope"]["example_token"] = {"zone_id": [None]}
+        self.assertEqual(self.policy(None, {"name": "example"}, actions=["create"]), "routine")
+        self.assertEqual(self.policy(None, {"name": "example", "zone_id": None}, actions=["create"]), "routine")
+        self.assertEqual(self.policy(None, {"name": "example", "zone_id": "zone"}, actions=["create"]), "blocked")
+        self.assertEqual(self.policy({"name": "example"}, {"name": "example", "zone_id": "zone"}), "blocked")
+        self.assertEqual(self.policy(
+            None, {"name": "example", "zone_id": "zone"}, actions=["create"], unknown={"zone_id": True}), "blocked")
+
     def test_scope_checks_both_sides_even_for_destructive_changes(self):
         owned = {"account_id": "example"}
         foreign = {"account_id": "other"}
@@ -93,6 +114,9 @@ class PolicyPresetTests(unittest.TestCase):
                         {"bad": {"allowed_types": ["*"]}},
                         {"bad": {"allowed_addresses": []}},
                         {"bad": {"prevent_destroy": [" example_bucket.main"]}},
+                        {"bad": {"prevent_create": []}},
+                        {"bad": {"prevent_create": [" example_bucket.main"]}},
+                        {"bad": {"permissions": {"example_token": {"permissions": [None]}}}},
                         {"bad": {"scope": {"example_token": {"account_id": "example"}}}},
                         {"bad": {"permissions": {"example_token": {"permissions": []}}}},
                         {"bad": {"elevated": {"example_repository": "visibility"}}}):

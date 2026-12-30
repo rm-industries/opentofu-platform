@@ -131,7 +131,7 @@ def valid_grant(grant):
 
 def validate_rules(rules):
     for rule, resources in rules.items():
-        if rule in {"allowed_types", "allowed_addresses", "prevent_destroy"}:
+        if rule in {"allowed_types", "allowed_addresses", "prevent_destroy", "prevent_create"}:
             if not isinstance(resources, list) or not resources or not all(
                 isinstance(value, str) and value and value == value.strip() and
                 (rule != "allowed_types" or re.fullmatch(r"[a-z][a-z0-9_]*", value))
@@ -159,7 +159,10 @@ def validate_rules(rules):
                         raise RegistrationError("Invalid token role.")
                     continue
                 if (not re.fullmatch(r"[a-z][a-z0-9_]*", field) or not isinstance(allowed, list)
-                        or not allowed or not all(isinstance(v, str) and v.strip() for v in allowed)):
+                        or not allowed or not all(
+                            (rule == "scope" and v is None) or (isinstance(v, str) and v.strip())
+                            for v in allowed
+                        )):
                     raise RegistrationError("Invalid policy attribute or allowed values.")
 
 

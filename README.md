@@ -435,8 +435,9 @@ alongside `credential_profiles` to restrict tokens and elevate visibility change
 ```
 
 Rules match exact resource types and top-level attributes. On every existing and planned
-side, each scope string must be listed and each permissions array must be a subset of
-the listed strings. Missing or invalid ownership values and unknown restricted fields
+side, each scope value must be listed and each permissions array must be a subset of
+the listed strings. A `null` scope entry requires the attribute to be absent or null.
+Missing or invalid ownership values and unknown restricted fields
 block apply even with approval. Changes to elevated fields require the matching
 `/opentofu-allow-repository-risk` confirmation on a reviewed merge. Unlisted types keep
 their usual policy. Presets cannot reuse profile names, remove built-in restrictions or
@@ -447,8 +448,9 @@ Three optional preset keys accept nonempty lists of exact strings. For example,
 `"allowed_addresses": ["example_identity_provider.main"]` restricts it to one
 full resource address. Both lists apply when present, including to unchanged
 resources in the plan. Independently, `"prevent_destroy": ["example_bucket.state"]`
-blocks deletion and replacement of that address even with confirmation. Use full
-module paths and instance keys where applicable. There is no wildcard matching.
+blocks deletion and replacement of that address even with confirmation, and
+`"prevent_create": ["example_bucket.state"]` blocks its creation and replacement.
+Use full module paths and instance keys where applicable. There is no wildcard matching.
 
 For tokens with nested grants, add `token_roles` to the preset. Each resource type
 maps exact token names to allowed grants. For example,
