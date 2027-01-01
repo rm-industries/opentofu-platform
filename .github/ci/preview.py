@@ -599,13 +599,13 @@ def publish(directory):
         "version": 1, "head": head, "base": base, "merge": merge, "tree": tree,
         "run_id": run_id, "run_attempt": run_attempt, "stacks": {},
     }
-    sections = preview_header(repo, head, base, run_id, run_attempt)
+    header_sections = preview_header(repo, head, base, run_id, run_attempt)
     stacks, rejected = preview_stacks(proposed_registry(repo, merge))
     if not stacks and not rejected:
         raise PreviewError("No OpenTofu stack is registered, so there is no preview to publish.")
     rejections = rejected_sections(rejected)
     reserved = 1500 + len("\n\n".join(rejections).encode())
-    stack_limit = min(LIMIT // 2, (LIMIT - reserved) // max(1, len(stacks)) - 700)
+    previews = {}
     for name, stack in stacks.items():
         path = Path(directory) / f"preview-{number}-{run_attempt}-{name}" / "preview.json"
         # download-artifact extracts a single match directly into the destination.
@@ -625,22 +625,31 @@ def publish(directory):
             and isinstance(result.get("summary"), str) and len(result["summary"].encode()) <= LIMIT // 2
         ):
             status, digest, summary = (result[key] for key in ("status", "fingerprint", "summary"))
-            if len(summary.encode()) > stack_limit:
+        previews[name] = (status, digest, summary, result.get("delete") is True, result.get("repository_risk") is True)
+
+    def comment(stack_limit):
+        sections = header_sections.copy()
+        for name, (status, digest, summary, delete, repository_risk) in previews.items():
+            if len(summary.encode()) > stack_limit and status != "failed":
                 digest = None
                 summary = "The sanitized result exceeds the available comment space. See the workflow artifact."
 
-        preview_id = stack_preview_id(head, base, run_id, run_attempt, name, digest)
-        evidence["stacks"][name] = {
-            "status": status, "state_identity": stack["state_identity"], "fingerprint": digest, "preview_id": preview_id,
-        }
-        sections.extend(preview_section(
-            name, status, summary, digest, preview_id,
-            delete=result.get("delete") is True, repository_risk=result.get("repository_risk") is True,
-        ))
-    sections.extend(rejections)
+            preview_id = stack_preview_id(head, base, run_id, run_attempt, name, digest)
+            evidence["stacks"][name] = {
+                "status": status, "state_identity": stacks[name]["state_identity"],
+                "fingerprint": digest, "preview_id": preview_id,
+            }
+            sections.extend(preview_section(
+                name, status, summary, digest, preview_id, delete=delete, repository_risk=repository_risk,
+            ))
+        sections.extend(rejections)
+        header = f"{MARKER}\n<!-- opentofu-evidence {compact(evidence)} -->\n\n"
+        return header + "\n\n".join(sections)
 
-    header = f"{MARKER}\n<!-- opentofu-evidence {compact(evidence)} -->\n\n"
-    body = header + "\n\n".join(sections)
+    # Only divide space equally when the complete comment actually overflows.
+    body = comment(LIMIT // 2)
+    if len(body.encode()) > LIMIT:
+        body = comment((LIMIT - reserved) // max(1, len(stacks)) - 700)
     if len(body.encode()) > LIMIT:
         raise PreviewError("The combined sanitized preview exceeds the PR comment size limit.")
     recheck()
