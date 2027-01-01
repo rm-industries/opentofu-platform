@@ -133,6 +133,33 @@ else:
 
 
 class StackPreviewTests(PreviewHarness):
+    def test_large_stack_can_use_unused_comment_space(self):
+        summary = "é" * 15000
+        for stack_id in self.registry:
+            changed = stack_id == REPOSITORIES_STACK
+            self.write_artifact({
+                "tree": TREE, "status": "changes" if changed else "no-changes",
+                "fingerprint": "e" * 64, "summary": summary if changed else "No changes.",
+            }, f"preview-12-1-{stack_id}")
+        published = self.run_script("publish", "artifacts")
+        self.assertEqual(published.returncode, 0, published.stderr)
+        body = self.published_body()
+        self.assertTrue(summary in body)
+        self.assertIn("Preview ID `", body)
+
+    def test_combined_overflow_withholds_comparison_for_omitted_summaries(self):
+        for stack_id in self.registry:
+            self.write_artifact({
+                "tree": TREE, "status": "changes", "fingerprint": "e" * 64, "summary": "é" * 15000,
+            }, f"preview-12-1-{stack_id}")
+        published = self.run_script("publish", "artifacts")
+        self.assertEqual(published.returncode, 0, published.stderr)
+        body = self.published_body()
+        self.assertLessEqual(len(body.encode()), 60000)
+        self.assertIn("Automatic comparison is unavailable", body)
+        self.assertNotIn("e" * 64, body)
+
+
     def test_credentialed_matrix_requires_the_live_same_repo_revision_and_writer(self):
         output = self.folder / "output"
         for overrides in (
